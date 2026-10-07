@@ -1,6 +1,6 @@
 # ADR 0001: Foundation and first-release boundaries
 
-Status: PROPOSED; owner acceptance pending. Tracks #2; does not claim package availability or authorize publication.
+Status: ACCEPTED for the owner-approved choices below on 7 October 2026. Tracks #2. No package availability or publication is claimed.
 
 ## Runtime and platform (#4, #6, #17)
 
@@ -90,5 +90,14 @@ AI vendor or database is represented as previously accepted.
 
 ## Acceptance record
 
-Owner: repository owner. Acceptance: pending. Do not close #2 or treat dependent
-#4/#5 decisions as settled until an explicit owner response is recorded here.
+Owner: Ivan Bustos. On 7 October 2026 the owner replied “sounds good.” to the
+proposal: “TypeScript with Node 24 LTS, a provisional ‘contextory’ CLI name,
+recoverable local JSON state, configurable output folders, and attachment
+links/metadata rather than downloading attachments.” These choices are accepted.
+
+Other details in this record (explicit AC field-ID mapping, no guessed field names,
+safe output/state defaults, test platforms and recovery mechanics) are conservative,
+reversible implementation defaults supporting those choices and existing scope,
+not additional user-originated requirements. Authentication and AI remain separate
+owner decisions. Follow-on implementation/verification is tracked in the linked
+tickets; this decision record does not claim those implementations are complete.
