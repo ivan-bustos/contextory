@@ -10,6 +10,7 @@ export interface JiraConnectorOptions {
   readonly siteUrl: string;
   readonly scope: { readonly kind: 'project' | 'jql'; readonly value: string };
   readonly transport: JiraTransport;
+  readonly authentication?: (request?: { readonly credentialReference?: string; readonly signal?: AbortSignal }) => Promise<Authentication>;
   readonly acceptanceCriteriaField?: string;
   readonly retry?: RetryPolicy;
   readonly now?: () => string;
@@ -40,7 +41,7 @@ function page<T>(items: readonly T[], nextCursor: string | null, diagnostics: Di
 const moving = () => diagnostic('jira-changing-results', 'Jira results changed or repeated during pagination. The scan is partial; restart before reconciliation.');
 const unsupported = (message: string) => ({ state: 'unsupported' as const, diagnostic: diagnostic('not-implemented', message) });
 
-/** Fixture-tested Jira adapter. No live auth mechanism or credential loading is selected here. */
+/** Fixture-tested Jira adapter. Raw injected transports require explicit authentication; use the OAuth factory for authenticated source reads. */
 export class JiraConnector implements Connector {
   readonly id = 'jira-cloud';
   readonly instance: string;
@@ -70,7 +71,8 @@ export class JiraConnector implements Connector {
   }
   async authenticate(request?: { readonly credentialReference?: string; readonly signal?: AbortSignal }): Promise<Authentication> {
     cancelled(request?.signal);
-    return { state: 'unsupported', diagnostic: diagnostic('jira-auth-decision-pending', 'Jira authentication setup is not implemented. The injected transport is an integration boundary, not proof of authentication.') };
+    if (this.options.authentication) return this.options.authentication(request);
+    return { state: 'unsupported', diagnostic: diagnostic('jira-auth-not-configured', 'No OAuth session was configured. An injected fixture transport alone is not proof of authentication.') };
   }
   async discoverScopes(request: PageRequest = {}): Promise<Page<SourceScope>> {
     cancelled(request.signal);

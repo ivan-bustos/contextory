@@ -70,3 +70,9 @@ test('Jira retry configuration rejects invalid or unbounded settings', () => {
 test('Jira sanitizes even typed failures thrown by injected transport', async () => {
   await assert.rejects(createJiraRequester(async () => { throw new JiraFailure({ code: 'secret-token', message: 'secret-token' }); }, { ...policy, maxAttempts: 1 })(request), error => error instanceof JiraFailure && error.diagnostic.code === 'jira-network' && !JSON.stringify(error).includes('secret-token'));
 });
+test('Jira immediate cancellation prevents a deferred transport call', async () => {
+  let calls = 0; const controller = new AbortController();
+  const pending = createJiraRequester(async () => { calls++; return { status: 200, body: {} }; }, policy)(request, controller.signal);
+  controller.abort(); await assert.rejects(pending, { name: 'AbortError' });
+  assert.equal(calls, 0);
+});

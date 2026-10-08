@@ -25,6 +25,31 @@ export interface RetryPolicy {
 export class JiraFailure extends Error {
   constructor(readonly diagnostic: Diagnostic, readonly inaccessible = false) { super(diagnostic.message); this.name = 'JiraFailure'; }
 }
+/** Fixed error vocabulary for the source-bound OAuth transport. Arbitrary messages never cross this seam. */
+const transportDiagnostics = {
+  'credential-missing': ['jira-credential-missing', 'No OAuth credential is available for the configured reference. Complete authorized sign-in.', false, true],
+  'credential-expired': ['jira-credential-expired', 'The OAuth access token expired. Reauthenticate or replace the external credential.', false, true],
+  'credential-invalid': ['jira-credential-invalid', 'The external OAuth credential is invalid or has unsupported scopes.', false, true],
+  'reference-mismatch': ['jira-reference-mismatch', 'The requested credential reference differs from the configured source.', false, true],
+  'source-mismatch': ['jira-source-mismatch', 'The OAuth grant does not match the configured Jira cloud ID and site URL.', false, true],
+  'scope-denied': ['jira-scope-denied', 'The OAuth grant does not have exactly the required read-only Jira scope.', false, true],
+  'authentication-denied': ['jira-authentication', 'Jira rejected the OAuth credential. It may be invalid, expired or revoked; reauthenticate.', false, true],
+  'permission-denied': ['jira-permission', 'Jira denied OAuth access. Check permissions without bypassing source restrictions.', false, true],
+  'request-denied': ['jira-request-denied', 'The OAuth transport permits only the implemented read-only Jira endpoints.', false, false],
+  'rate-limit': ['jira-rate-limit', 'Atlassian rate limit was reached while verifying OAuth access. Retry later.', true, false],
+  'service-unavailable': ['jira-unavailable', 'Atlassian is temporarily unavailable while verifying OAuth access. Retry later.', true, false],
+  'network': ['jira-network', 'The OAuth request could not reach Atlassian. Check the connection and retry.', true, false],
+  'timeout': ['jira-timeout', 'The OAuth request timed out. Retry the incomplete operation.', true, false],
+  'response': ['jira-response', 'Atlassian returned an invalid, redirected or oversized OAuth response.', false, false],
+} as const;
+export type JiraTransportErrorCode = keyof typeof transportDiagnostics;
+export class JiraTransportError extends Error {
+  constructor(readonly code: JiraTransportErrorCode, readonly retryAfterMs?: number) { super('Jira OAuth transport failed.'); this.name = 'JiraTransportError'; }
+}
+export function transportFailure(error: JiraTransportError): JiraFailure {
+  const value = Object.hasOwn(transportDiagnostics, error.code) ? transportDiagnostics[error.code] : transportDiagnostics.response;
+  return new JiraFailure({ code: value[0], message: value[1], retryable: value[2] }, value[3]);
+}
 export function fail(code: string, message: string, retryable = false, inaccessible = false): JiraFailure {
   return new JiraFailure({ code, message, retryable }, inaccessible);
 }
@@ -35,7 +60,7 @@ function positive(value: number, name: string, zero = false): number {
   if (!Number.isSafeInteger(value) || value < (zero ? 0 : 1)) throw new Error(`Invalid Jira retry policy: ${name}.`);
   return value;
 }
-function retryAfter(headers: JiraResponse['headers'], now: number): number | undefined {
+export function parseRetryAfter(headers: JiraResponse['headers'], now: number): number | undefined {
   const entry = Object.entries(headers ?? {}).find(([key]) => key.toLowerCase() === 'retry-after')?.[1];
   if (entry === undefined) return undefined;
   if (/^\d+(?:\.\d+)?$/.test(entry.trim())) return Math.ceil(Number(entry) * 1000);
@@ -64,16 +89,22 @@ export function createJiraRequester(transport: JiraTransport, policy: RetryPolic
       let timer: ReturnType<typeof setTimeout> | undefined;
       let stopListener: (() => void) | undefined;
       let response: JiraResponse | undefined;
+      let retryDelayHint: number | undefined;
       try {
         const stopped = new Promise<never>((_, reject) => {
           stopListener = () => reject(fail('jira-timeout', 'Jira request timed out. Retry the incomplete operation.', true));
           controller.signal.addEventListener('abort', stopListener, { once: true });
           timer = setTimeout(() => controller.abort(), Math.min(timeoutMs, remaining));
         });
-        response = await Promise.race([Promise.resolve().then(() => transport({ ...request, signal: controller.signal })), stopped]);
-      } catch {
+        response = await Promise.race([Promise.resolve().then(() => { cancelled(controller.signal); return transport({ ...request, signal: controller.signal }); }), stopped]);
+      } catch (error) {
         cancelled(signal);
-        last = controller.signal.aborted
+        if (error instanceof JiraTransportError) {
+          const trusted = transportFailure(error);
+          if (!trusted.diagnostic.retryable) throw trusted;
+          last = trusted;
+          if (typeof error.retryAfterMs === 'number' && error.retryAfterMs >= 0) retryDelayHint = error.retryAfterMs;
+        } else last = controller.signal.aborted
           ? fail('jira-timeout', 'Jira request timed out. Retry the incomplete operation.', true)
           : fail('jira-network', 'Jira could not be reached. Check the connection and retry.', true);
       } finally {
@@ -95,7 +126,7 @@ export function createJiraRequester(transport: JiraTransport, policy: RetryPolic
           : fail('jira-unavailable', 'Jira is temporarily unavailable. Retry the incomplete operation.', true);
       }
       if (attempt + 1 >= maxAttempts) throw last;
-      const requestedDelay = retryAfter(response?.headers, Date.now());
+      const requestedDelay = retryDelayHint ?? parseRetryAfter(response?.headers, Date.now());
       // Never shorten Retry-After: if it exceeds our budget, return a retryable gap.
       const wait = requestedDelay ?? Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
       if (!Number.isFinite(wait) || wait > maxDelayMs || wait >= maxElapsedMs - (Date.now() - started)) throw last;

@@ -137,23 +137,48 @@ these settings only: no processing loop or synchronization command is wired to
 this configuration yet. An external caller using connector primitives directly
 must supply and enforce its own limits.
 
-## Authentication is still OWNER-UNDECIDED
+## OAuth selected; real setup pending
 
-Jira configs default to `authentication: { "state": "pending" }`. Optionally,
-`--credential-reference ref:work-profile` records an opaque external label using
-`ref:` plus a letter and up to 63 letters, digits, dots, underscores or hyphens.
-This is a label for a future external resolver, not an environment-variable
-lookup, keychain selector, token path, OAuth selection, or credential value. No
-resolver or credential store is implemented and no authentication check occurs.
-The synthetic fixture uses `not-required` and refuses references.
+The owner approved OAuth 2.0 (3LO) on 8 October 2026, with mock credentials for
+implementation and tests; registering a real app comes later. See
+[ADR 0002](decisions/0002-jira-authentication-proposal.md) for the approved choice,
+confidential-service boundary, and outstanding deployment setup.
+
+New Jira configs record `authentication: { "method": "oauth2-3lo", "state": "pending" }`.
+`pending` means real authentication setup remains incomplete, not that the product
+choice awaits approval. Optionally, `--credential-reference ref:work-profile`
+records `{ "method": "oauth2-3lo", "state": "external-reference", "credentialReference": "ref:work-profile" }`.
+The label is `ref:` plus a letter and up to 63 letters, digits, dots, underscores
+or hyphens. It is opaque input for an external resolver, never an environment
+variable name, token path, keychain selector, or credential value. A label alone
+proves neither a usable session nor access to the configured source.
+
+Reusable OAuth components can resolve an externally supplied session and verify
+source access for connector reads. Configuration commands never invoke that
+resolver or check authentication. They do not read credentials, contact Jira,
+start a callback server, or open a browser. There is no CLI login or credential
+store. Real app registration, service hosting, callback registration, and secure
+secret/session storage remain deployment work. A distributed CLI must never
+contain a real confidential client secret. The implemented grant requests only
+`read:jira-work`, returns an access-token session, and has no `offline_access`,
+refresh-token storage, or automatic refresh flow. Expiry requires a fresh grant.
+
+Schema version 1 remains the pre-release format. Existing Jira auth objects that
+omit `method` are accepted and returned in memory with `method: "oauth2-3lo"`.
+Their `pending` state or external reference is preserved; neither becomes an
+authenticated state. Validation, inspection, and a matching init rerun do not
+rewrite the existing config file. An explicitly different or invalid method is
+rejected. The synthetic fixture still requires `{ "state": "not-required" }`
+and refuses an OAuth method or reference.
 
 Do not paste secrets into any argument or field, including a reference label,
-JQL, or a path. No token, password, OAuth, cookie or HTTP-header option exists.
-Strict allowlists reject unknown fields at every schema object. That cannot
-recognize a secret disguised as ordinary text in an otherwise valid field.
-Credentials never belong in this config, portable knowledge, or runtime state.
-Source scope and tenant details may themselves be confidential; review where you
-store/share the config and later source output.
+JQL, or a path. No access-token, client-secret, refresh-token, environment-secret,
+cookie, or HTTP-header option exists. Strict allowlists reject unknown fields at
+every schema object. That cannot recognize a secret disguised as ordinary text in
+an otherwise valid field. Credentials never belong in this config, portable
+knowledge, runtime state, logs, or package contents. Source scope and tenant
+details may themselves be confidential; review where you store/share the config
+and later source output.
 
 ## Validate and inspect
 
@@ -170,18 +195,20 @@ The schema version is exactly 1. Invalid JSON, files larger than 1 MiB, unknown
 fields, missing fields and newer versions fail closed without parser excerpts,
 input values or implicit migration. Errors never echo arbitrary arguments.
 
-Default inspection shows connector, scope kind, authentication state, layout mode,
+Default inspection shows connector, scope kind, authentication method/state, layout mode,
 limits, links-only attachments and readiness. It redacts instance, URL, exact
 scope, custom paths, field ID and credential reference. For an explicit local
 review, `--show-values` displays effective source/scope/layout values while always
 redacting the credential reference. Do not paste that output into public logs.
-Both modes state that live retrieval is not wired and Jira authentication still
-awaits an owner decision. `--show-values` is not accepted by `config validate`.
+Both modes report `not-wired-in-cli` for live retrieval and either `setup-pending`
+or `external-reference-unverified` for Jira authentication. A valid config does
+not establish a registered app, consent, a resolved session, or source access.
+`--show-values` is not accepted by `config validate`.
 
 The TypeScript API is exported from `src/config/index.ts`: `createConfig`,
 `validateConfig`, `initialize`, `loadConfig`, and `inspectConfig`. Input validation
 returns a new known-shape object; it does not silently normalize source intent.
-The on-disk example below has no authentication choice or secret:
+The on-disk example below records the approved method without any secret:
 
 ```json
 {
@@ -192,7 +219,7 @@ The on-disk example below has no authentication choice or secret:
     "siteUrl": "https://example.atlassian.net",
     "scope": { "kind": "project", "value": "DEMO" }
   },
-  "authentication": { "state": "pending" },
+  "authentication": { "method": "oauth2-3lo", "state": "pending" },
   "output": {
     "mode": "code-repository",
     "generated": "knowledge/contextory/generated",

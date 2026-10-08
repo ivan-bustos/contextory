@@ -14,8 +14,25 @@ commands are local-only. Sync, status, pause, resume and review remain later wor
 
 `src/config` owns versioned, credential-free configuration and no-clobber init.
 `src/connectors/jira` owns pure rich-text/record normalization and source-specific
-paged retrieval with a bounded injected transport. No production authentication
-or live transport is wired into the CLI. Jira relationship mapping, durable work
+paged retrieval, reusable OAuth 2.0 (3LO) components, and a source-bound transport.
+OAuth is the accepted Jira method; configuration records it without storing any
+credential. A trusted confidential service owns authorization-code exchange and
+the app secret. An external resolver supplies access-token sessions; the source
+boundary verifies the configured cloud ID/site and required read scope before
+allowlisted Jira reads. All integration tests use simulated credentials.
+
+`src/connectors/jira/oauth-session.ts` exposes `JiraOAuthSession` and
+`createAuthenticatedJiraConnector`; callers explicitly inject the external
+credential resolver and fetch implementation. The factory requires a validated
+Jira OAuth external reference and fails closed while configuration is pending.
+
+The shipped CLI does not instantiate the OAuth components, resolve references,
+launch a browser/callback server, or create a live transport. No real app, service
+deployment or credential storage has been configured. The service boundary is a
+security requirement, not an owner-approved hosting choice. Access tokens expire;
+there is no offline access or refresh implementation. See
+[ADR 0002](decisions/0002-jira-authentication-proposal.md) and the
+[retrieval boundary](jira-retrieval.md). Jira relationship mapping, durable work
 queues and incremental reconciliation are intentionally separate future tickets.
 
 The local package name/command is provisional `contextory`, version 0.0.0, private.

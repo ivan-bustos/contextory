@@ -5,11 +5,14 @@ Portable, source-linked requirements knowledge. Jira Cloud is the first adapter 
 ## Status
 
 Current build: validated initialization/configuration, canonical OKF profile,
-normalized connector contract, and fixture-tested Jira discovery, detail/comment
-retrieval and rich-text normalization. **Not yet a usable live Jira exporter.**
-The Jira transport remains injected and authentication is pending an owner decision;
-no credential handling or live Jira CLI connection is implemented. Durable sync
-state, relationships, recovery and export orchestration remain separate tickets.
+normalized connector contract, fixture-tested Jira discovery, detail/comment
+retrieval and rich-text normalization, plus reusable OAuth 2.0 (3LO) components
+and source-bound authenticated transport tested with simulated credentials.
+**Not yet a usable live Jira exporter.** OAuth is owner-approved; real app
+registration and deployment setup remain pending. The CLI has no login or live
+Jira connection. Confidential app secrets must stay in a trusted service, never
+in the distributed CLI. Durable sync state, relationships, recovery and export
+orchestration remain separate tickets.
 No package has been published.
 
 ## Develop and verify
@@ -36,7 +39,8 @@ Separate commands: `build`, `lint`, `typecheck`, `test`, `pack:check`.
 [Initialization/configuration](docs/configuration.md) ·
 [Jira retrieval](docs/jira-retrieval.md) ·
 [Jira normalization](docs/jira-normalization.md) ·
-[Authentication proposal](docs/decisions/0002-jira-authentication-proposal.md)
+[Accepted OAuth choice and setup boundary](docs/decisions/0002-jira-authentication-proposal.md) ·
+[OAuth components and setup](docs/jira-oauth.md)
 
 ## Safety boundaries
 

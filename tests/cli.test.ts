@@ -36,8 +36,9 @@ test('noninteractive fixture init, exact rerun, validation and redacted inspecti
 test('Jira init with explicit config preserves JQL and exposes auth limitation without leaking values', () => directory(root => {
   const jql = 'project = "PRIVATE" ORDER BY created DESC';
   const args = ['init', '--config', 'custom.json', '--connector', 'jira-cloud', '--instance', 'private-cloud', '--site-url', 'https://private-tenant.atlassian.net', '--jql', jql, '--output', 'private-output', '--output-mode', 'knowledge-repository', '--credential-reference', 'ref:private-profile', '--batch-size', '20', '--repetitions', '2', '--max-tickets', '100', '--max-duration-seconds', '60', '--acceptance-criteria-field', 'customfield_123'];
-  const result = cli(args, root); assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /owner decision/); assert.doesNotMatch(result.stdout, /private-/);
-  const stored = JSON.parse(readFileSync(join(root, 'custom.json'), 'utf8')) as { source: { scope: { value: string } }; limits: object };
+  const result = cli(args, root); assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /OAuth 2.0 \(3LO\) is selected/); assert.match(result.stdout, /setup remains pending/); assert.doesNotMatch(result.stdout, /owner decision/); assert.doesNotMatch(result.stdout, /private-/);
+  const stored = JSON.parse(readFileSync(join(root, 'custom.json'), 'utf8')) as { source: { scope: { value: string } }; authentication: object; limits: object };
+  assert.deepEqual(stored.authentication, { method: 'oauth2-3lo', state: 'external-reference', credentialReference: 'ref:private-profile' });
   assert.equal(stored.source.scope.value, jql); assert.deepEqual(stored.limits, { batchSize: 20, repetitions: 2, maxTickets: 100, maxDurationSeconds: 60 });
   const inspect = cli(['config', 'inspect', '--config', 'custom.json'], root); assert.equal(inspect.status, 0); assert.doesNotMatch(inspect.stdout, /private-|PRIVATE/);
   const visible = cli(['config', 'inspect', '--config', 'custom.json', '--show-values'], root); assert.equal(visible.status, 0); assert.match(visible.stdout, /private-output/); assert.doesNotMatch(visible.stdout, /private-profile/);
@@ -55,4 +56,44 @@ test('malformed config and unsupported schema are reported without parser snippe
   const bad = cli(['config', 'inspect', '--config', 'bad.json'], root); assert.equal(bad.status, 2); assert.doesNotMatch(bad.stderr, /secret-value/);
   writeFileSync(join(root, 'future.json'), '{"schemaVersion":999,"token":"secret-value"}');
   const future = cli(['config', 'validate', '--config', 'future.json'], root); assert.equal(future.status, 2); assert.doesNotMatch(future.stderr, /secret-value/);
+}));
+
+test('Jira init records the OAuth choice without claiming completed app setup or sign-in', () => directory(root => {
+  const args = ['init', '--connector', 'jira-cloud', '--instance', 'cloud', '--site-url', 'https://tenant.atlassian.net', '--project', 'DEMO', '--use-default-output'];
+  const result = cli(args, root); assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /OAuth 2.0 \(3LO\) is selected/); assert.match(result.stdout, /setup remains pending/);
+  const stored = JSON.parse(readFileSync(join(root, 'contextory.config.json'), 'utf8')) as { authentication: object };
+  assert.deepEqual(stored.authentication, { method: 'oauth2-3lo', state: 'pending' });
+  const inspected = cli(['config', 'inspect'], root);
+  assert.equal(inspected.status, 0); assert.match(inspected.stdout, /oauth2-3lo/); assert.match(inspected.stdout, /setup-pending/);
+  assert.match(inspected.stdout, /not-wired-in-cli/); assert.doesNotMatch(inspected.stdout, /owner-decision/);
+  const help = cli(['--help'], root);
+  assert.match(help.stdout, /approved OAuth 2.0 \(3LO\)/); assert.match(help.stdout, /Real app\/login setup is pending/);
+}));
+test('CLI exposes no login, credential values, or environment-secret options', () => directory(root => {
+  for (const args of [['login'], ['auth', 'login'], ['init', '--connector', 'jira-cloud', '--use-default-output', '--client-secret', 'secret-value'], ['init', '--connector', 'jira-cloud', '--use-default-output', '--access-token', 'secret-value'], ['init', '--connector', 'jira-cloud', '--use-default-output', '--credential-env', 'SECRET_VALUE']]) {
+    const result = cli(args, root); assert.equal(result.status, 2); assert.equal(result.stdout, '');
+    assert.doesNotMatch(result.stderr, /secret-value|SECRET_VALUE/);
+    assert.ok(!existsSync(join(root, 'contextory.config.json')));
+  }
+}));
+test('Jira help, initialization and config commands remain network-free with a credential reference', () => directory(root => {
+  const guard = join(root, 'network-guard.mjs');
+  writeFileSync(guard, `import net from 'node:net';
+import tls from 'node:tls';
+import http from 'node:http';
+import https from 'node:https';
+import { syncBuiltinESMExports } from 'node:module';
+const blocked = () => { throw new Error('Unexpected network use'); };
+globalThis.fetch = blocked;
+for (const [module, names] of [[net, ['connect', 'createConnection', 'createServer']], [tls, ['connect', 'createServer']], [http, ['request', 'get', 'createServer']], [https, ['request', 'get', 'createServer']]]) {
+  for (const name of names) module[name] = blocked;
+}
+net.Socket.prototype.connect = blocked;
+syncBuiltinESMExports();
+`);
+  const guarded = (args: string[]) => spawnSync(process.execPath, ['--import', guard, executable, ...args], { encoding: 'utf8', cwd: root });
+  for (const args of [['--help'], ['--version'], ['init', '--connector', 'jira-cloud', '--instance', 'cloud', '--site-url', 'https://tenant.atlassian.net', '--project', 'DEMO', '--use-default-output', '--credential-reference', 'ref:work-profile'], ['config', 'validate'], ['config', 'inspect'], ['config', 'inspect', '--show-values']]) {
+    const result = guarded(args); assert.equal(result.status, 0, result.stderr); assert.equal(result.stderr, '');
+  }
 }));

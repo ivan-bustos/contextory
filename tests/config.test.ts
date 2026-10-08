@@ -16,7 +16,7 @@ test('Jira initialization preserves exact scope and separates source identity fr
   const jql = '  project = "A B"\nAND summary ~ "keep OR change" ORDER BY created DESC  ';
   const config = createConfig({ connector: 'jira-cloud', instance: 'cloud-123', siteUrl: 'https://tenant.atlassian.net/', jql, output: 'knowledge/source', outputMode: 'knowledge-repository' });
   assert.deepEqual(config.source, { connector: 'jira-cloud', instance: 'cloud-123', siteUrl: 'https://tenant.atlassian.net/', scope: { kind: 'jql', value: jql } });
-  assert.deepEqual(config.authentication, { state: 'pending' });
+  assert.deepEqual(config.authentication, { method: 'oauth2-3lo', state: 'pending' });
   assert.equal(config.output.mode, 'knowledge-repository');
   assert.equal(config.output.generated, 'knowledge/source/generated');
   assert.equal(config.output.notes, 'knowledge/source/notes');
@@ -34,7 +34,7 @@ test('strict connector, scope and authentication compatibility', () => {
   assert.throws(() => createConfig({ connector: 'storyboard-fixture', output: 'knowledge', siteUrl: 'https://example.com' }));
   const config = createConfig({ connector: 'jira-cloud', instance: 'cloud', siteUrl: 'https://tenant.atlassian.net', project: 'EXACT_Project', credentialReference: 'ref:work-profile', output: 'knowledge' });
   assert.equal(config.source.scope.value, 'EXACT_Project');
-  assert.deepEqual(config.authentication, { state: 'external-reference', credentialReference: 'ref:work-profile' });
+  assert.deepEqual(config.authentication, { method: 'oauth2-3lo', state: 'external-reference', credentialReference: 'ref:work-profile' });
   invalid({ ...config, authentication: { state: 'not-required' } });
 });
 test('schema refuses secrets and unsupported or future fields without echoing them', () => {
@@ -70,7 +70,7 @@ test('redacted inspection does not reveal source strings, paths, field IDs or cr
   const report = JSON.stringify(inspectConfig(config));
   const visible = JSON.stringify(inspectConfig(config, { showValues: true }));
   assert.match(visible, /private-query/u); assert.match(visible, /private-output/u); assert.doesNotMatch(visible, /private-profile/u);
-  assert.doesNotMatch(report, /private-/u); assert.match(report, /redacted/u); assert.match(report, /owner-decision-pending/u);
+  assert.doesNotMatch(report, /private-/u); assert.match(report, /redacted/u); assert.match(report, /oauth2-3lo/u); assert.match(report, /external-reference-unverified/u); assert.doesNotMatch(report, /owner-decision/u);
 });
 test('fresh init creates private runtime plus generated and human notes; exact rerun preserves all files', () => directory(root => {
   const config = fixture();
@@ -147,4 +147,42 @@ test('configuration filenames must be portable, and invalid configurations creat
   for (const filename of ['NUL.json', 'COM1.json', 'bad:name.json']) assert.throws(() => initialize(fixture(), filename, root));
   assert.throws(() => initialize({ ...fixture(), limits: { ...fixture().limits, repetitions: 0 } }, undefined, root));
   assert.ok(!existsSync(join(root, '.contextory'))); assert.ok(!existsSync(join(root, '.contextory-init.lock')));
+}));
+
+test('approved OAuth method is explicit and legacy setup states normalize without resolving labels', () => {
+  const config = createConfig({ connector: 'jira-cloud', instance: 'cloud', siteUrl: 'https://tenant.atlassian.net', project: 'DEMO', output: 'knowledge' });
+  assert.deepEqual(validateConfig({ ...config, authentication: { state: 'pending' } }), config);
+  const legacy = { ...config, authentication: { state: 'external-reference', credentialReference: 'ref:work-profile' } };
+  const normalized = validateConfig(legacy);
+  assert.deepEqual(normalized.authentication, { method: 'oauth2-3lo', state: 'external-reference', credentialReference: 'ref:work-profile' });
+  assert.deepEqual(legacy.authentication, { state: 'external-reference', credentialReference: 'ref:work-profile' });
+  assert.match(JSON.stringify(inspectConfig(config)), /"authentication":"setup-pending"/u);
+  assert.match(JSON.stringify(inspectConfig(normalized)), /external-reference-unverified/u);
+  assert.deepEqual(fixture().authentication, { state: 'not-required' });
+});
+test('authentication rejects alternative methods, secret fields and incompatible setup states', () => {
+  const config = createConfig({ connector: 'jira-cloud', instance: 'cloud', siteUrl: 'https://tenant.atlassian.net', project: 'DEMO', output: 'knowledge' });
+  for (const method of ['basic', 'api-token', 'oauth2', 'secret-value', null, 123]) {
+    assert.throws(() => validateConfig({ ...config, authentication: { method, state: 'pending' } }), error => error instanceof ConfigError && !error.message.includes('secret-value'));
+  }
+  for (const field of ['accessToken', 'refreshToken', 'clientSecret', 'clientId', 'token', 'password', 'headers', 'environmentVariable', 'tokenFile', 'scopes', 'redirectUri']) {
+    assert.throws(() => validateConfig({ ...config, authentication: { ...config.authentication, [field]: 'secret-value' } }), error => error instanceof ConfigError && !error.message.includes('secret-value'));
+  }
+  invalid({ ...config, authentication: { method: 'oauth2-3lo', state: 'pending', credentialReference: 'ref:work' } });
+  invalid({ ...config, authentication: { method: 'oauth2-3lo', state: 'external-reference' } });
+  for (const credentialReference of ['secret-value', 'env:TOKEN', 'ref:with/slash', 'ref:with space', 'ref:', `ref:A${'a'.repeat(64)}`]) {
+    invalid({ ...config, authentication: { method: 'oauth2-3lo', state: 'external-reference', credentialReference } });
+  }
+  invalid({ ...config, authentication: { method: 'oauth2-3lo', state: 'authenticated' } });
+  for (const method of ['oauth2-3lo', null]) invalid({ ...fixture(), authentication: { method, state: 'not-required' } });
+});
+test('loading and repeating legacy initialization preserve the on-disk config and external label', () => directory(root => {
+  const config = createConfig({ connector: 'jira-cloud', instance: 'cloud', siteUrl: 'https://tenant.atlassian.net', project: 'DEMO', output: 'knowledge', credentialReference: 'ref:work-profile' });
+  initialize(config, undefined, root);
+  const legacy = JSON.stringify({ ...config, authentication: { state: 'external-reference', credentialReference: 'ref:work-profile' } }, null, 2);
+  const path = join(root, 'contextory.config.json');
+  writeFileSync(path, legacy);
+  assert.deepEqual(loadConfig(undefined, root), config);
+  assert.equal(initialize(config, undefined, root).state, 'unchanged');
+  assert.equal(readFileSync(path, 'utf8'), legacy);
 }));

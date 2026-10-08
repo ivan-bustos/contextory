@@ -1,4 +1,4 @@
-/** Versioned, credential-free configuration. No authentication mechanism is selected here. */
+/** Versioned, credential-free configuration with the approved Jira OAuth method. */
 export type SourceConfig = {
   readonly connector: 'jira-cloud';
   /** Stable Jira cloud ID, separate from the site's mutable URL. */
@@ -11,9 +11,9 @@ export type SourceConfig = {
   readonly scope: { readonly kind: 'project'; readonly value: string };
 };
 export type AuthenticationConfig =
-  | { readonly state: 'pending' }
+  | { readonly method: 'oauth2-3lo'; readonly state: 'pending' }
   | { readonly state: 'not-required' }
-  | { readonly state: 'external-reference'; readonly credentialReference: string };
+  | { readonly method: 'oauth2-3lo'; readonly state: 'external-reference'; readonly credentialReference: string };
 export interface ContextoryConfig {
   readonly schemaVersion: 1;
   readonly source: SourceConfig;
@@ -87,17 +87,24 @@ export function validateConfig(value: unknown): ContextoryConfig {
     if (source.siteUrl !== undefined || scope.kind !== 'project') fail('The synthetic fixture accepts a project scope and no Jira URL or JQL.');
     validatedSource = { connector: 'storyboard-fixture', instance, scope: { kind: 'project', value: scopeValue } };
   } else fail('Unsupported connector. Choose jira-cloud or storyboard-fixture.');
-  const auth = record(root.authentication, ['state', 'credentialReference'], 'Authentication');
+  const auth = record(root.authentication, ['method', 'state', 'credentialReference'], 'Authentication');
   let authentication: AuthenticationConfig;
-  if (auth.state === 'external-reference') {
-    const reference = string(auth.credentialReference, 'Credential reference', 128);
-    if (!/^ref:[A-Za-z][A-Za-z0-9._-]{0,63}$/u.test(reference)) fail('Credential reference must be a ref:NAME label for externally managed material, never a credential value.');
-    authentication = { state: 'external-reference', credentialReference: reference };
-  } else if (auth.state === 'pending' || auth.state === 'not-required') {
-    if (auth.credentialReference !== undefined) fail('This authentication state does not accept a credential reference.');
-    authentication = { state: auth.state };
-  } else fail('Authentication must remain pending or reference externally managed material.');
-  if (validatedSource.connector === 'storyboard-fixture' ? authentication.state !== 'not-required' : authentication.state === 'not-required') fail('Authentication state is incompatible with the selected connector.');
+  if (validatedSource.connector === 'storyboard-fixture') {
+    if (auth.state !== 'not-required' || auth.method !== undefined || auth.credentialReference !== undefined) fail('The synthetic fixture requires not-required authentication without a method or credential reference.');
+    authentication = { state: 'not-required' };
+  } else {
+    // Pre-release version-1 configs omitted method; preserve their setup state and label.
+    // Normalization never resolves a reference, verifies access, or rewrites the file.
+    if (auth.method !== undefined && auth.method !== 'oauth2-3lo') fail('Jira authentication method must be oauth2-3lo. Credentials are managed externally.');
+    if (auth.state === 'external-reference') {
+      const reference = string(auth.credentialReference, 'Credential reference', 128);
+      if (!/^ref:[A-Za-z][A-Za-z0-9._-]{0,63}$/u.test(reference)) fail('Credential reference must be a ref:NAME label for externally managed material, never a credential value.');
+      authentication = { method: 'oauth2-3lo', state: 'external-reference', credentialReference: reference };
+    } else if (auth.state === 'pending') {
+      if (auth.credentialReference !== undefined) fail('Pending authentication does not accept a credential reference.');
+      authentication = { method: 'oauth2-3lo', state: 'pending' };
+    } else fail('Jira OAuth setup must be pending or reference externally managed material.');
+  }
   const output = record(root.output, ['mode', 'generated', 'notes'], 'Output');
   if (output.mode !== 'code-repository' && output.mode !== 'knowledge-repository') fail('Output mode must be code-repository or knowledge-repository.');
   const generated = validateRelativePath(output.generated); const notes = validateRelativePath(output.notes);
@@ -144,8 +151,8 @@ export function createConfig(options: InitOptions): ContextoryConfig {
       ...(options.siteUrl === undefined ? {} : { siteUrl: options.siteUrl }),
       scope: { kind: options.jql === undefined ? 'project' : 'jql', value: options.jql ?? options.project ?? 'demo' },
     },
-    authentication: options.credentialReference !== undefined ? { state: 'external-reference', credentialReference: options.credentialReference }
-      : { state: options.connector === 'storyboard-fixture' ? 'not-required' : 'pending' },
+    authentication: options.credentialReference !== undefined ? { method: 'oauth2-3lo', state: 'external-reference', credentialReference: options.credentialReference }
+      : options.connector === 'storyboard-fixture' ? { state: 'not-required' } : { method: 'oauth2-3lo', state: 'pending' },
     output: { mode: options.outputMode ?? 'code-repository', generated: `${output}/generated`, notes: `${output}/notes` },
     runtime: { directory: '.contextory' },
     limits: { batchSize: options.batchSize ?? 50, repetitions: options.repetitions ?? 1, maxTickets: options.maxTickets ?? 1000, maxDurationSeconds: options.maxDurationSeconds ?? 300 },
@@ -160,10 +167,10 @@ export function inspectConfig(config: ContextoryConfig, options: { readonly show
   return {
     schemaVersion: value.schemaVersion,
     source: { connector: value.source.connector, instance: display(value.source.instance), ...(value.source.connector === 'jira-cloud' ? { siteUrl: display(value.source.siteUrl) } : {}), scope: { kind: value.source.scope.kind, value: display(value.source.scope.value) } },
-    authentication: { state: value.authentication.state, ...(value.authentication.state === 'external-reference' ? { credentialReference: '[redacted]' } : {}) },
+    authentication: { ...(value.authentication.state === 'not-required' ? {} : { method: value.authentication.method }), state: value.authentication.state, ...(value.authentication.state === 'external-reference' ? { credentialReference: '[redacted]' } : {}) },
     output: { mode: value.output.mode, generated: display(value.output.generated), notes: display(value.output.notes) },
     runtime: { directory: '.contextory' }, limits: value.limits, attachments: value.attachments,
     fields: { acceptanceCriteria: value.fields.acceptanceCriteria === undefined ? 'unconfigured' : display(value.fields.acceptanceCriteria) },
-    readiness: { configuration: 'valid', liveRetrieval: 'not-wired', authentication: value.source.connector === 'jira-cloud' ? 'owner-decision-pending; references are not resolved' : 'not-required' },
+    readiness: { configuration: 'valid', liveRetrieval: 'not-wired-in-cli', authentication: value.authentication.state === 'not-required' ? 'not-required' : value.authentication.state === 'pending' ? 'setup-pending' : 'external-reference-unverified; not resolved by configuration commands' },
   };
 }
