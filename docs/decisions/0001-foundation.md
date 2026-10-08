@@ -101,3 +101,10 @@ reversible implementation defaults supporting those choices and existing scope,
 not additional user-originated requirements. Authentication and AI remain separate
 owner decisions. Follow-on implementation/verification is tracked in the linked
 tickets; this decision record does not claim those implementations are complete.
+
+## Subsequent authentication decision
+
+On 8 October 2026 the owner approved OAuth 2.0 (3LO) and simulated-credential
+implementation/tests. [ADR 0002](0002-jira-authentication-proposal.md) records that
+decision and its implementation/setup boundaries; earlier pending-auth wording
+above is the historical status of this foundation decision.
