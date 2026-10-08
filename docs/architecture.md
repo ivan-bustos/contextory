@@ -6,12 +6,17 @@ projection. Future `src/state` owns durable checkpoints/recovery, `src/analysis`
 opt-in AI and `src/review` fixed-snapshot code review. The last three currently
 contain no product implementation. Core must not import vendor API types or AI.
 
-The current CLI contract is `contextory [--help | --version]`, with aliases `-h`
-and `-v`. No arguments shows help. Successful requests exit 0; unsupported commands
-or argument combinations exit 2 with a generic error that does not echo tokens.
-Only one option is accepted. `init`, `sync`, `status`, `pause`, `resume` and `review`
-remain proposals until their tickets define contracts. Help/version do not read
-credentials or runtime state and do not access the network or change Git.
+The CLI supports help/version and validated noninteractive initialization plus
+configuration inspection. See [the configuration contract](configuration.md) for
+exact flags, schema, safety checks and redaction. Help/version do not read
+credentials or runtime state, access the network, or change Git. Configuration
+commands are local-only. Sync, status, pause, resume and review remain later work.
+
+`src/config` owns versioned, credential-free configuration and no-clobber init.
+`src/connectors/jira` owns pure rich-text/record normalization and source-specific
+paged retrieval with a bounded injected transport. No production authentication
+or live transport is wired into the CLI. Jira relationship mapping, durable work
+queues and incremental reconciliation are intentionally separate future tickets.
 
 The local package name/command is provisional `contextory`, version 0.0.0, private.
 Registry availability and future publication are separate decisions. `npm exec

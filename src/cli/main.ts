@@ -1,13 +1,59 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
+import { ConfigError, createConfig, DEFAULT_CONFIG_FILE, initialize, inspectConfig, loadConfig } from '../config/index.js';
 
 const version = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
-export function run(args: string[]): { code: number; stdout: string; stderr: string } {
-  if (args.length === 0 || (args.length === 1 && ['--help', '-h'].includes(args[0]!))) {
-    return { code: 0, stdout: `Contextory ${version}\n\nPortable, source-linked requirements knowledge.\n\nUsage: contextory [--help | --version]\n\nOptions:\n  -h, --help     Show help\n  -v, --version  Show version\n\nThis foundation build does not connect to Jira or export live data.\nInit, sync, status, pause and review commands remain future proposals.\n`, stderr: '' };
+const HELP = `Contextory ${version}\n\nPortable, source-linked requirements knowledge.\n\nUsage: contextory [--help | --version]\n       contextory init --connector NAME --output PATH [options]\n       contextory config <validate | inspect> [--config PATH]\n       contextory config inspect [--config PATH] [--show-values]\n\nInitialization:\n  --connector NAME       jira-cloud or storyboard-fixture\n  --instance ID          Stable source instance (Jira cloud ID)\n  --site-url URL         Jira HTTPS site origin\n  --project VALUE        Project scope (mutually exclusive with --jql)\n  --jql VALUE            Exact JQL; no filters or ordering are added\n  --output PATH          Relative knowledge directory, beside the config\n  --use-default-output   Explicitly choose knowledge/contextory\n  --output-mode MODE     code-repository (default) or knowledge-repository\n  --config PATH          Config file (default: contextory.config.json)\n  --credential-reference ref:NAME  External reference label only, never a secret\n  --acceptance-criteria-field ID   Exact source field ID; optional\n  --batch-size N         1..100 (default: 50)\n  --repetitions N        1..10000 (default: 1)\n  --max-tickets N        1..10000000 (default: 1000)\n  --max-duration-seconds N  1..604800 (default: 300)\n\nOptions:\n  -h, --help     Show help\n  -v, --version  Show version\n\nAll commands are noninteractive. init creates local config/layout only.\ninspect redacts source values/paths by default; --show-values reveals those\nfor local review. Credential references are always redacted.\nNo live retrieval is wired into this CLI. Jira authentication remains an owner\ndecision; external references are not resolved or authenticated here.\nSync, status, pause, resume and review remain future commands.\n`;
+const INIT_FLAGS = ['--connector', '--instance', '--site-url', '--project', '--jql', '--output', '--output-mode', '--config', '--credential-reference', '--acceptance-criteria-field', '--batch-size', '--repetitions', '--max-tickets', '--max-duration-seconds'];
+function unsupported(): never { throw new ConfigError('Unsupported command or arguments. Run contextory --help.'); }
+function flags(args: string[], allowed: readonly string[], booleans: readonly string[] = []): Map<string, string> {
+  const result = new Map<string, string>();
+  for (let i = 0; i < args.length; i++) {
+    const key = args[i]!;
+    if (result.has(key) || (!allowed.includes(key) && !booleans.includes(key))) unsupported();
+    if (booleans.includes(key)) { result.set(key, 'true'); continue; }
+    const value = args[++i];
+    if (value === undefined || value.startsWith('--')) unsupported();
+    result.set(key, value);
   }
+  return result;
+}
+function optionalNumber(values: Map<string, string>, flag: string): number | undefined {
+  const text = values.get(flag);
+  if (text === undefined) return undefined;
+  if (!/^[0-9]+$/u.test(text) || !Number.isSafeInteger(Number(text))) throw new ConfigError('Numeric limits require positive decimal integers.');
+  return Number(text);
+}
+export function run(args: string[], cwd = process.cwd()): { code: number; stdout: string; stderr: string } {
+  if (args.length === 0 || (args.length === 1 && ['--help', '-h'].includes(args[0]!))) return { code: 0, stdout: HELP, stderr: '' };
   if (args.length === 1 && ['--version', '-v'].includes(args[0]!)) return { code: 0, stdout: `${version}\n`, stderr: '' };
-  return { code: 2, stdout: '', stderr: 'Unsupported command or arguments. Run contextory --help.\n' };
+  try {
+    if (args[0] === 'config' && ['validate', 'inspect'].includes(args[1] ?? '')) {
+      const values = flags(args.slice(2), ['--config'], args[1] === 'inspect' ? ['--show-values'] : []);
+      const config = loadConfig(values.get('--config') ?? DEFAULT_CONFIG_FILE, cwd);
+      return { code: 0, stdout: args[1] === 'inspect' ? `${JSON.stringify(inspectConfig(config, { showValues: values.has('--show-values') }), null, 2)}\n` : 'Configuration is valid. Live retrieval and authentication were not checked.\n', stderr: '' };
+    }
+    if (args[0] !== 'init') unsupported();
+    const values = flags(args.slice(1), INIT_FLAGS, ['--use-default-output']);
+    if (!values.has('--connector')) throw new ConfigError('Choose an explicit connector with --connector.');
+    if (values.has('--output') === values.has('--use-default-output')) throw new ConfigError('Choose --output PATH or explicitly confirm --use-default-output, not both.');
+    const optional = <K extends string>(key: K, flag: string): Partial<Record<K, string>> => values.has(flag) ? { [key]: values.get(flag)! } as Record<K, string> : {};
+    const numeric = <K extends string>(key: K, flag: string): Partial<Record<K, number>> => {
+      const value = optionalNumber(values, flag); return value === undefined ? {} : { [key]: value } as Record<K, number>;
+    };
+    const config = createConfig({
+      connector: values.get('--connector')!, output: values.get('--output') ?? 'knowledge/contextory',
+      ...optional('instance', '--instance'), ...optional('siteUrl', '--site-url'),
+      ...optional('project', '--project'), ...optional('jql', '--jql'), ...optional('outputMode', '--output-mode'),
+      ...optional('credentialReference', '--credential-reference'), ...optional('acceptanceCriteriaField', '--acceptance-criteria-field'),
+      ...numeric('batchSize', '--batch-size'), ...numeric('repetitions', '--repetitions'),
+      ...numeric('maxTickets', '--max-tickets'), ...numeric('maxDurationSeconds', '--max-duration-seconds'),
+    });
+    const result = initialize(config, values.get('--config') ?? DEFAULT_CONFIG_FILE, cwd);
+    return { code: 0, stdout: `${result.state === 'created' ? 'Initialized local configuration and separate generated, human notes, and private runtime directories.' : 'Configuration already matches; existing files were preserved.'}\nNo source data was retrieved. ${config.source.connector === 'jira-cloud' ? 'Jira authentication remains pending an owner decision; any external reference was stored only as a label.' : 'The selected fixture is synthetic and requires no credentials.'}\n`, stderr: '' };
+  } catch (cause) {
+    return { code: 2, stdout: '', stderr: `${cause instanceof ConfigError ? cause.message : 'Unable to complete the command safely. No input values were displayed.'}\n` };
+  }
 }
 const result = run(process.argv.slice(2));
 process.stdout.write(result.stdout);

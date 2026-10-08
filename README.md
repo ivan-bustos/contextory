@@ -1,14 +1,16 @@
 # Contextory
 
-Portable, source-linked requirements knowledge. Jira Cloud is the first planned
-real adapter. [Roadmap](https://github.com/ivan-bustos/contextory/issues/1).
+Portable, source-linked requirements knowledge. Jira Cloud is the first adapter under development. [Roadmap](https://github.com/ivan-bustos/contextory/issues/1).
 
 ## Status
 
-Foundation build: help/version CLI, canonical OKF profile/reference projection,
-and normalized connector contract with synthetic fixtures. **Not yet a usable Jira
-exporter.** Authentication, real retrieval, state recovery and live export remain
-separate roadmap tickets. No package has been published.
+Current build: validated initialization/configuration, canonical OKF profile,
+normalized connector contract, and fixture-tested Jira discovery, detail/comment
+retrieval and rich-text normalization. **Not yet a usable live Jira exporter.**
+The Jira transport remains injected and authentication is pending an owner decision;
+no credential handling or live Jira CLI connection is implemented. Durable sync
+state, relationships, recovery and export orchestration remain separate tickets.
+No package has been published.
 
 ## Develop and verify
 
@@ -30,12 +32,17 @@ Separate commands: `build`, `lint`, `typecheck`, `test`, `pack:check`.
 [Accepted foundation](docs/decisions/0001-foundation.md) ·
 [CLI and architecture](docs/architecture.md) ·
 [OKF profile](docs/okf-profile.md) ·
-[Connector contract](docs/connector-contract.md)
+[Connector contract](docs/connector-contract.md) ·
+[Initialization/configuration](docs/configuration.md) ·
+[Jira retrieval](docs/jira-retrieval.md) ·
+[Jira normalization](docs/jira-normalization.md) ·
+[Authentication proposal](docs/decisions/0002-jira-authentication-proposal.md)
 
 ## Safety boundaries
 
 Runtime state under `.contextory/` and credentials stay out of Git and packages.
-Knowledge output is configurable; the proposed default is `knowledge/contextory/`.
+Knowledge output is configurable and explicit. Initialization separates generated
+content and human notes beneath the chosen output folder.
 Attachments are links and metadata only. Contextory never automatically commits
 or pushes a knowledge repository, downloads attachments, or sends source content
 to an AI vendor. Developers control Git and any later publication.
