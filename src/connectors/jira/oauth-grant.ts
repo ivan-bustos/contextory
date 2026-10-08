@@ -120,7 +120,7 @@ function digest(state: string): string { return createHash('sha256').update(stat
 function validateCallback(value: string): void {
   try {
     const url = new URL(value);
-    if (value.length > 2_048 || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.href !== value) throw new Error();
+    if (value.length > 2_048 || value.includes('?') || value.includes('#') || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.href !== value) throw new Error();
   } catch { throw fail('oauth-configuration'); }
 }
 function cancelBody(response: Response): void {
