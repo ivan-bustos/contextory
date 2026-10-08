@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 const version = (JSON.parse(readFileSync('package.json', 'utf8')) as { version: string }).version;
 const executable = process.env.CONTEXTORY_TEST_CLI ?? resolve('dist/cli/main.js');
 function cli(args: string[], cwd = process.cwd()) { return spawnSync(process.execPath, [executable, ...args], { encoding: 'utf8', cwd }); }
@@ -92,7 +93,7 @@ for (const [module, names] of [[net, ['connect', 'createConnection', 'createServ
 net.Socket.prototype.connect = blocked;
 syncBuiltinESMExports();
 `);
-  const guarded = (args: string[]) => spawnSync(process.execPath, ['--import', guard, executable, ...args], { encoding: 'utf8', cwd: root });
+  const guarded = (args: string[]) => spawnSync(process.execPath, ['--import', pathToFileURL(guard).href, executable, ...args], { encoding: 'utf8', cwd: root });
   for (const args of [['--help'], ['--version'], ['init', '--connector', 'jira-cloud', '--instance', 'cloud', '--site-url', 'https://tenant.atlassian.net', '--project', 'DEMO', '--use-default-output', '--credential-reference', 'ref:work-profile'], ['config', 'validate'], ['config', 'inspect'], ['config', 'inspect', '--show-values']]) {
     const result = guarded(args); assert.equal(result.status, 0, result.stderr); assert.equal(result.stderr, '');
   }
