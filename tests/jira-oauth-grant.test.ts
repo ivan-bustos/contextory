@@ -202,7 +202,7 @@ test('OAuth empty or unsafe authorization code is rejected and consumes its stat
 });
 
 test('OAuth client configuration accepts only exact HTTPS callbacks and bounded settings', () => {
-  for (const callbackUrl of ['http://contextory.example/callback', 'https://user:secret@contextory.example/callback', CALLBACK + '?q=1', CALLBACK + '#fragment', 'https://contextory.example:443/callback', 'https://contextory.example/../callback', 'not a URL']) {
+  for (const callbackUrl of [`${CALLBACK}?`, `${CALLBACK}#`, 'http://contextory.example/callback', 'https://user:secret@contextory.example/callback', CALLBACK + '?q=1', CALLBACK + '#fragment', 'https://contextory.example:443/callback', 'https://contextory.example/../callback', 'not a URL']) {
     assert.throws(() => grant({ callbackUrl }), failure('oauth-configuration'));
   }
   for (const options of [{ clientId: '' }, { clientId: 'id?secret' }, { stateTtlMs: 0 }, { stateTtlMs: 900_001 }, { timeoutMs: Infinity }, { timeoutMs: 120_001 }, { maxResponseBytes: -1 }, { maxResponseBytes: 1_048_577 }]) {
