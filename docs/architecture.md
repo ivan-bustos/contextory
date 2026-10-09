@@ -1,10 +1,11 @@
 # Architecture and CLI contract
 
 `src/cli` handles arguments/presentation; `src/core` holds vendor-neutral contracts;
-`src/connectors` adapts source APIs; `src/export` handles the OKF profile reference
-projection. Future `src/state` owns durable checkpoints/recovery, `src/analysis`
-opt-in AI and `src/review` fixed-snapshot code review. The last three currently
-contain no product implementation. Core must not import vendor API types or AI.
+`src/connectors` adapts source APIs; `src/export` handles the pinned OKF profile
+and deterministic normalized-snapshot bundles. `src/state` owns recoverable JSON
+checkpoints and exclusive run leases; `src/output` coordinates protected staged
+writes and verified completion receipts. Future `src/analysis` covers opt-in AI
+and `src/review` fixed-snapshot code review; neither currently has product code. Core must not import vendor API types or AI.
 
 The CLI supports help/version and validated noninteractive initialization plus
 configuration inspection. See [the configuration contract](configuration.md) for
@@ -32,8 +33,10 @@ deployment or credential storage has been configured. The service boundary is a
 security requirement, not an owner-approved hosting choice. Access tokens expire;
 there is no offline access or refresh implementation. See
 [ADR 0002](decisions/0002-jira-authentication-proposal.md) and the
-[retrieval boundary](jira-retrieval.md). Jira relationship mapping, durable work
-queues and incremental reconciliation are intentionally separate future tickets.
+[retrieval boundary](jira-retrieval.md). Jira relationship mapping and durable
+work/output are implemented as reusable APIs; see [snapshot export](snapshot-export.md).
+Bounded sync CLI orchestration, incremental discovery and reconciliation remain
+separate roadmap work. Absence from an export never silently deletes a concept.
 
 The local package name/command is provisional `contextory`, version 0.0.0, private.
 Registry availability and future publication are separate decisions. `npm exec

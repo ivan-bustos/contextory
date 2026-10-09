@@ -161,7 +161,7 @@ test('OAuth config factory requires explicit Jira external-reference config', ()
   assert.throws(() => createAuthenticatedJiraConnector(createConfig({ connector: 'storyboard-fixture', output: 'knowledge' }), f.dependencies), /reference/);
   assert.throws(() => createAuthenticatedJiraConnector(createConfig({ connector: 'jira-cloud', instance, siteUrl, project: 'TEST', output: 'knowledge' }), f.dependencies), /reference/);
 });
-test('OAuth mock grant -> reference -> source verification -> complete Jira/comment snapshot', async () => {
+test('OAuth mock grant -> reference -> source verification -> complete Jira/comment/relationship snapshot', async () => {
   const grant = createJiraOAuthGrant({ clientId: 'synthetic-client', callbackUrl: 'https://app.example/oauth/callback', resolveClientSecret: async () => 'synthetic-client-secret', fetch: (async () => json({ access_token: TOKEN, expires_in: 3600, scope: 'read:jira-work' })) as typeof fetch });
   const authorization = grant.begin('synthetic-owner-session');
   const callback = new URL('https://app.example/oauth/callback'); callback.searchParams.set('state', new URL(authorization.authorizationUrl).searchParams.get('state')!); callback.searchParams.set('code', 'synthetic-authorization-code');
@@ -169,6 +169,7 @@ test('OAuth mock grant -> reference -> source verification -> complete Jira/comm
   const f = fixture([
     json(resource()), json({ issues: [{ id: '1' }], isLast: true }), json(issue),
     json({ startAt: 0, total: 1, comments: [{ id: '11', body: 'Mock OAuth comment', created: '2026-10-08T00:00:00.000+0000', updated: '2026-10-08T00:00:00.000+0000' }] }),
+    json({ id: '1', fields: { parent: null, subtasks: [], issuelinks: [] } }),
   ], { resolveCredential: async reference => { assert.equal(reference, 'ref:work'); return issued; } });
   const adapter = createAuthenticatedJiraConnector(config(), f.dependencies);
   assert.equal((await adapter.authenticate({ credentialReference: 'ref:work' })).state, 'authenticated');
@@ -176,11 +177,13 @@ test('OAuth mock grant -> reference -> source verification -> complete Jira/comm
   assert.equal(snapshot.state, 'complete');
   if (snapshot.state !== 'complete') return assert.fail();
   assert.equal(snapshot.items[0]?.comments.state, 'complete');
+  assert.equal(snapshot.items[0]?.relationships.state, 'complete');
   assert.equal(snapshot.items[0]?.identity.instance, instance);
   assert.ok(!JSON.stringify(snapshot).includes(TOKEN));
   assert.ok(!JSON.stringify(adapter).includes(TOKEN));
   assert.ok(!inspect(adapter, { depth: 8, showHidden: true }).includes(TOKEN));
-  assert.equal(f.requests.length, 4);
+  assert.equal(f.requests.length, 5);
+  assert.equal(new URL(f.requests[4]!.url).searchParams.get('fields'), 'parent,subtasks,issuelinks');
 });
 test('OAuth superseded authentication cannot overwrite a newer credential', async () => {
   let release!: (response: Response) => void;

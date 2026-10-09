@@ -4,8 +4,9 @@
 Contextory's vendor-neutral records. `rich-text.ts` converts text and Atlassian
 Document Format (ADF). Both are pure, synchronous transformations: no network,
 filesystem, authentication, attachment download, AI call, or source write.
-They are used by the read-only retrieval adapter in issue #8. Jira relationship
-mapping remains issue #10; this module does not infer links from prose.
+They are used by the read-only retrieval adapter in issue #8. Typed Jira
+relationship mapping is implemented in #10; see [relationships](relationships.md).
+This module does not infer links from prose.
 
 ## API and identity
 

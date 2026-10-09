@@ -11,8 +11,10 @@ and source-bound authenticated transport tested with simulated credentials.
 **Not yet a usable live Jira exporter.** OAuth is owner-approved; real app
 registration and deployment setup remain pending. The CLI has no login or live
 Jira connection. Confidential app secrets must stay in a trusted service, never
-in the distributed CLI. Durable sync state, relationships, recovery and export
-orchestration remain separate tickets.
+in the distributed CLI. Typed source relationships, recoverable JSON state, protected output writes and
+validated normalized-snapshot export are implemented as reusable APIs. Bounded
+sync CLI orchestration, incremental retrieval and reconciliation remain separate
+tickets. See the [snapshot export contract](docs/snapshot-export.md).
 No package has been published.
 
 ## Develop and verify
@@ -40,7 +42,11 @@ Separate commands: `build`, `lint`, `typecheck`, `test`, `pack:check`.
 [Jira retrieval](docs/jira-retrieval.md) ·
 [Jira normalization](docs/jira-normalization.md) ·
 [Accepted OAuth choice and setup boundary](docs/decisions/0002-jira-authentication-proposal.md) ·
-[OAuth components and setup](docs/jira-oauth.md)
+[OAuth components and setup](docs/jira-oauth.md) ·
+[Relationships](docs/relationships.md) ·
+[Durable sync state](docs/sync-state.md) ·
+[Output recovery](docs/output-recovery.md) ·
+[Normalized snapshot export](docs/snapshot-export.md)
 
 ## Safety boundaries
 

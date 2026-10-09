@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Connector, ConnectorCapabilities, Page, PageRequest, ChangePage, Authentication, SourceScope } from '../contract.js';
 import type { Diagnostic, Diagnostics, NormalizedTicket, Relationship, RetrievalGap, SourceComment, SourceIdentity } from '../../core/model.js';
-import { normalizeJiraIssue, normalizeJiraComment } from './normalize.js';
+import { normalizeJiraIssue, normalizeJiraComment, normalizeJiraRelationships } from './normalize.js';
 import { cancelled, createJiraRequester, fail, JiraFailure } from './transport.js';
 import type { JiraTransport, RetryPolicy } from './transport.js';
 
@@ -12,6 +12,7 @@ export interface JiraConnectorOptions {
   readonly transport: JiraTransport;
   readonly authentication?: (request?: { readonly credentialReference?: string; readonly signal?: AbortSignal }) => Promise<Authentication>;
   readonly acceptanceCriteriaField?: string;
+  readonly epicLinkField?: string;
   readonly retry?: RetryPolicy;
   readonly now?: () => string;
 }
@@ -50,7 +51,7 @@ export class JiraConnector implements Connector {
     authentication: 'credential-reference',
     scopeDiscovery: { state: 'partial', diagnostic: diagnostic('configured-scope-only', 'Only the explicitly configured scope is listed; account-wide project discovery is not implemented.') },
     tickets: { state: 'supported' }, comments: { state: 'supported' },
-    relationships: unsupported('Jira relationship mapping is tracked separately in issue #10.'),
+    relationships: { state: 'supported' },
     changes: { ...unsupported('Incremental changes and reconciliation are tracked separately.'), modes: [] },
   };
   private readonly options: JiraConnectorOptions;
@@ -64,10 +65,11 @@ export class JiraConnector implements Connector {
     try { site = new URL(options.siteUrl); } catch { throw new Error('Jira site URL must be an HTTPS origin without credentials.'); }
     if (site.protocol !== 'https:' || site.username || site.password || site.search || site.hash || site.pathname !== '/' || site.port || options.siteUrl !== options.siteUrl.trim() || /[\u0000-\u0020\u007f\\]/u.test(options.siteUrl)) throw new Error('Jira site URL must be an HTTPS origin without credentials.');
     if (options.acceptanceCriteriaField !== undefined && !/^customfield_\d+$/.test(options.acceptanceCriteriaField)) throw new Error('Acceptance criteria require an explicit Jira customfield ID.');
+    if (options.epicLinkField !== undefined && !/^customfield_\d+$/.test(options.epicLinkField)) throw new Error('Epic links require an explicit Jira customfield ID.');
     this.options = { ...options, scope: { ...options.scope }, siteUrl: site.origin };
     this.instance = options.instance;
     this.request = createJiraRequester(options.transport, options.retry);
-    this.binding = createHash('sha256').update(JSON.stringify([this.id, this.instance, site.origin, options.scope.kind, options.scope.value, options.acceptanceCriteriaField ?? null])).digest('hex');
+    this.binding = createHash('sha256').update(JSON.stringify([this.id, this.instance, site.origin, options.scope.kind, options.scope.value, options.acceptanceCriteriaField ?? null, options.epicLinkField ?? null])).digest('hex');
   }
   async authenticate(request?: { readonly credentialReference?: string; readonly signal?: AbortSignal }): Promise<Authentication> {
     cancelled(request?.signal);
@@ -181,7 +183,7 @@ export class JiraConnector implements Connector {
     if (identity.connector !== this.id || identity.instance !== this.instance || !id(identity.immutableId)) throw fail('jira-source-mismatch', 'Ticket identity does not belong to this Jira source.');
   }
   private normalization() {
-    return { instance: this.instance, siteUrl: this.options.siteUrl, observedAt: this.options.now?.() ?? new Date().toISOString(), ...(this.options.acceptanceCriteriaField ? { acceptanceCriteriaField: this.options.acceptanceCriteriaField } : {}) };
+    return { instance: this.instance, siteUrl: this.options.siteUrl, observedAt: this.options.now?.() ?? new Date().toISOString(), ...(this.options.acceptanceCriteriaField ? { acceptanceCriteriaField: this.options.acceptanceCriteriaField } : {}), ...(this.options.epicLinkField ? { epicLinkField: this.options.epicLinkField } : {}) };
   }
   async listComments(request: PageRequest & { readonly ticket: SourceIdentity }): Promise<Page<SourceComment>> {
     try {
@@ -216,9 +218,20 @@ export class JiraConnector implements Connector {
     } catch (error) { return gap(error); }
   }
   async listRelationships(request: PageRequest & { readonly ticket: SourceIdentity }): Promise<Page<Relationship>> {
-    cancelled(request.signal);
-    try { this.checkIdentity(request.ticket); } catch (error) { return gap(error); }
-    return unsupported('Jira relationship mapping is tracked separately in issue #10.');
+    try {
+      cancelled(request.signal);
+      this.checkIdentity(request.ticket);
+      this.pageSize(request);
+      if (request.pageCursor !== undefined) throw fail('jira-cursor', 'Jira issue relationship fields are a single bounded snapshot with no continuation cursor.');
+      const fields = ['parent', 'subtasks', 'issuelinks'];
+      if (this.options.epicLinkField !== undefined) fields.push(this.options.epicLinkField);
+      const raw = await this.request({ method: 'GET', path: `/rest/api/3/issue/${request.ticket.immutableId}`, query: { fields: fields.join(',') } }, request.signal);
+      if (!object(raw) || raw.id !== request.ticket.immutableId) throw fail('jira-identity-mismatch', 'Jira relationship response did not match the requested immutable issue ID.');
+      const relationships = normalizeJiraRelationships(raw, this.normalization());
+      if (relationships.state === 'complete' || relationships.state === 'partial') return page(relationships.items, null, relationships.state === 'partial' ? [...relationships.diagnostics] : []);
+      if (relationships.state === 'not-requested') throw fail('jira-relationships-missing', 'Jira relationship fields were not retrieved.');
+      return relationships;
+    } catch (error) { return gap(error); }
   }
   async discoverChanges(request: PageRequest & { readonly scopeId: string }): Promise<ChangePage> {
     cancelled(request.signal);

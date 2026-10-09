@@ -87,8 +87,15 @@ export function assertNormalizedTicket(value: unknown): asserts value is Normali
   }), 'comments');
   require(collection(value.relationships, relation => {
     if (!object(relation) || !identityMatches(relation.source, identity)) return false;
-    try { assertSourceIdentity(relation.target); } catch { return false; }
+    if (object(relation.target) && relation.target.state === 'unresolved') {
+      if ('immutableId' in relation.target || !nonempty(relation.target.connector) || !nonempty(relation.target.instance)
+        || (relation.target.displayKey !== undefined && !nonempty(relation.target.displayKey)) || !diagnostic(relation.target.diagnostic)) return false;
+    } else {
+      if (object(relation.target) && 'state' in relation.target) return false;
+      try { assertSourceIdentity(relation.target); } catch { return false; }
+    }
     return nonempty(relation.kind) && nonempty(relation.sourceType) && ['outbound', 'inbound', 'undirected'].includes(String(relation.direction))
+      && (relation.label === undefined || text(relation.label))
       && (relation.immutableId === undefined || nonempty(relation.immutableId)) && urls(relation.sourceUrls) && object(relation.vendorMetadata);
   }), 'relationships');
   const attachmentIds = new Set<string>();

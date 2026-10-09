@@ -80,13 +80,26 @@ export interface SourceComment {
   readonly evidence: Evidence;
 }
 
+/** Source references without an immutable ID must never be promoted to identities. */
+export interface UnresolvedRelationshipTarget {
+  readonly state: 'unresolved';
+  readonly connector: string;
+  readonly instance: string;
+  readonly displayKey?: string;
+  readonly diagnostic: Diagnostic;
+}
+
+export type RelationshipTarget = SourceIdentity | UnresolvedRelationshipTarget;
+
 export interface Relationship {
   readonly source: SourceIdentity;
-  readonly target: SourceIdentity;
+  readonly target: RelationshipTarget;
   /** Open vocabulary: adapters preserve unfamiliar source relationship types. */
   readonly kind: string;
   readonly sourceType: string;
   readonly direction: 'outbound' | 'inbound' | 'undirected';
+  /** Original source wording for this end of the relationship, when available. */
+  readonly label?: string;
   readonly immutableId?: string;
   readonly sourceUrls: readonly SourceUrl[];
   readonly vendorMetadata: VendorMetadata;

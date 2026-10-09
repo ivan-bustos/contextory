@@ -149,19 +149,19 @@ test('Jira all-accessible empty comments are complete', async () => {
   if (result.state !== 'page') return assert.fail();
   assert.equal(result.coverage, 'complete');
 });
-test('Jira core snapshot traverses full tickets and all comment pages', async () => {
-  const { adapter } = connector([ok({ issues: [{ id: '1' }], isLast: true }), ok(issue()), ok({ startAt: 0, total: 2, comments: [comment('11')] }), ok({ startAt: 1, total: 2, comments: [comment('12')] })]);
+test('Jira core snapshot traverses full tickets, all comment pages and relationship fields', async () => {
+  const { adapter } = connector([ok({ issues: [{ id: '1' }], isLast: true }), ok(issue()), ok({ startAt: 0, total: 2, comments: [comment('11')] }), ok({ startAt: 1, total: 2, comments: [comment('12')] }), ok({ id: '1', fields: { subtasks: [], issuelinks: [] } })]);
   const result = await readScopeSnapshot(adapter, 'configured');
   assert.equal(result.state, 'complete');
   if (result.state === 'complete') {
     assert.equal(result.items[0]?.comments.state, 'complete');
-    assert.equal(result.items[0]?.relationships.state, 'unsupported');
+    assert.equal(result.items[0]?.relationships.state, 'complete');
   }
 });
-test('Jira authentication and later capabilities do not pretend to exist', async () => {
+test('Jira authentication and incremental capabilities do not pretend to exist', async () => {
   const { adapter, requests } = connector([]);
   assert.equal((await adapter.authenticate({ credentialReference: 'not-a-secret' })).state, 'unsupported');
-  assert.equal((await adapter.listRelationships({ ticket: identity })).state, 'unsupported');
+  assert.equal(adapter.capabilities.relationships.state, 'supported');
   assert.equal((await adapter.discoverChanges({ scopeId: 'configured' })).state, 'unsupported');
   assert.equal(requests.length, 0);
 });
