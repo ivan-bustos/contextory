@@ -25,7 +25,8 @@ Contextory profile requirements are additional producer rules, not new OKF rules
 - `generated.by` identifies the exporter. Human decision authorship is recorded
   separately; recording a human decision never fabricates a verification event.
 - No AI/provider call, state mutation, filesystem write or live connector exists
-  in the profile reference producer. It is not issue #13's complete exporter.
+  in the profile reference producer. The complete normalized producer introduced
+  by #13 is documented in [snapshot export](snapshot-export.md).
 
 `validateBundle(bundle)` is the permissive consumer check.
 `validateBundle(bundle, {profile:true})` adds the producer rules. Broken links are
@@ -70,7 +71,9 @@ identity scheme. Unknown relation names remain intact. Comment/evidence snapshot
 must retain their source revision/content hash and original quoted content when
 later reviews rely on them; mutable source URLs alone are not historical evidence.
 The reference projection preserves these supplied fields but does not fetch or
-invent versions. Actual snapshot persistence and reassessment are #11/#19/#22.
+invent versions. Operational checkpoints are implemented in #11; durable output
+in #12 preserves the current imported evidence. Historical snapshot archival and
+reassessment remain #19/#22.
 
 `conflict.state` is unresolved/resolved. A resolved conflict must reference a human
 decision; an unresolved one cannot claim one. Human decisions do not mutate source

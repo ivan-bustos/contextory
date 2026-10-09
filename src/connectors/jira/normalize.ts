@@ -1,7 +1,7 @@
-import { createEvidence, isTimestamp } from '../../core/evidence.js';
+import { canonicalJson, createEvidence, isTimestamp } from '../../core/evidence.js';
 import { assertSourceIdentity, available, missing } from '../../core/model.js';
 import { assertNormalizedTicket } from '../../core/validation.js';
-import type { Attachment, Collection, Diagnostic, Field, JsonValue, NormalizedTicket, Relationship, SourceComment, SourceIdentity, SourceStatus, VendorMetadata } from '../../core/model.js';
+import type { Attachment, Collection, Diagnostic, Field, JsonValue, NormalizedTicket, Relationship, RelationshipTarget, SourceComment, SourceIdentity, SourceStatus, VendorMetadata } from '../../core/model.js';
 import { normalizeJiraRichText } from './rich-text.js';
 
 export const JIRA_CONNECTOR_ID = 'jira-cloud';
@@ -14,6 +14,8 @@ export interface JiraNormalizationOptions {
   readonly observedAt: string;
   /** Explicit custom field ID. Names such as "Acceptance Criteria" are never guessed. */
   readonly acceptanceCriteriaField?: string;
+  /** Optional legacy Epic Link field, only when its exact source ID is configured. */
+  readonly epicLinkField?: string;
 }
 
 export interface JiraCommentNormalizationOptions extends JiraNormalizationOptions {
@@ -39,6 +41,7 @@ function siteOrigin(options: JiraNormalizationOptions): string {
   if (!nonempty(options.instance) || options.instance !== options.instance.trim() || /[\u0000-\u001f\u007f]/u.test(options.instance)) throw new Error('Jira normalization requires an explicit stable instance ID.');
   if (!isTimestamp(options.observedAt)) throw new Error('Jira normalization requires an ISO observation timestamp with an explicit offset.');
   if (options.acceptanceCriteriaField !== undefined && !/^customfield_\d+$/.test(options.acceptanceCriteriaField)) throw new Error('Jira acceptance criteria require an explicit customfield ID.');
+  if (options.epicLinkField !== undefined && !/^customfield_\d+$/.test(options.epicLinkField)) throw new Error('Jira epic links require an explicit customfield ID.');
   try {
     const url = new URL(options.siteUrl);
     if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash || options.siteUrl !== options.siteUrl.trim() || /[\u0000-\u0020\u007f\\]/u.test(options.siteUrl)) throw new Error();
@@ -117,6 +120,7 @@ function issueMetadata(fields: Record<string, unknown>, options: JiraNormalizati
   const issueType = namedMetadata(fields.issuetype);
   if (issueType !== undefined && typeof issueType === 'object' && !Array.isArray(issueType) && issueType !== null) {
     if (object(fields.issuetype) && typeof fields.issuetype.subtask === 'boolean') issueType.subtask = fields.issuetype.subtask;
+    if (object(fields.issuetype) && Number.isSafeInteger(fields.issuetype.hierarchyLevel)) issueType.hierarchyLevel = Number(fields.issuetype.hierarchyLevel);
     metadata.issueType = issueType;
   }
   if (object(fields.status) && object(fields.status.statusCategory)) {
@@ -150,6 +154,105 @@ export function normalizeJiraIssue(raw: unknown, options: JiraNormalizationOptio
   const result = { ...data, evidence: createEvidence({ subject: { kind: 'ticket', identity }, sourceVersion: updatedAt, content: data, observedAt: options.observedAt, sourceUrls }) };
   assertNormalizedTicket(result);
   return result;
+}
+
+/** Pure, bounded normalization of the requested Jira relationship fields. No linked issue is fetched. */
+export function normalizeJiraRelationships(raw: unknown, options: JiraNormalizationOptions): Collection<Relationship> {
+  const origin = siteOrigin(options);
+  const source = object(raw) ? sourceId(raw.id) : undefined;
+  if (!object(raw) || source === undefined) throw new Error('Jira relationships require an immutable source issue ID.');
+  if (!object(raw.fields)) return { state: 'unavailable', diagnostic: diagnostic('jira-relationships-missing', 'The Jira response did not provide relationship fields.') };
+  const fields = raw.fields;
+  const identity: SourceIdentity = { connector: JIRA_CONNECTOR_ID, instance: options.instance, immutableId: source };
+  const items: Relationship[] = [];
+  const seen = new Set<string>();
+  const linkIds = new Set<string>();
+  const problems = new Map<string, Diagnostic>();
+  const problem = (code: string, message: string): void => { if (!problems.has(code)) problems.set(code, diagnostic(code, message)); };
+  const maxRelationships = 10_000;
+  const target = (value: unknown): RelationshipTarget => {
+    const id = object(value) ? sourceId(value.id) : undefined;
+    if (id !== undefined) return { connector: JIRA_CONNECTOR_ID, instance: options.instance, immutableId: id };
+    const displayKey = sourceId(object(value) ? value.key : value);
+    return { state: 'unresolved', connector: JIRA_CONNECTOR_ID, instance: options.instance, ...(displayKey === undefined ? {} : { displayKey }),
+      diagnostic: diagnostic('jira-relationship-target-id-missing', 'The linked Jira issue has no usable immutable ID. Its source reference is retained without inventing a local record.') };
+  };
+  const metadata = (value: unknown, field: string): Record<string, JsonValue> => {
+    const result: Record<string, JsonValue> = { field };
+    const displayKey = sourceId(object(value) ? value.key : value);
+    if (displayKey !== undefined) result.targetDisplayKey = displayKey;
+    if (object(value) && object(value.fields)) {
+      const issueType = namedMetadata(value.fields.issuetype);
+      if (issueType !== undefined) result.targetIssueType = issueType;
+      const project = namedMetadata(value.fields.project, ['key']);
+      if (project !== undefined) result.targetProject = project;
+    }
+    return result;
+  };
+  function add(value: unknown, kind: string, sourceType: string, direction: Relationship['direction'], vendorMetadata: VendorMetadata, immutableId?: string, label?: string): void {
+    if (items.length >= maxRelationships) { problem('jira-relationships-truncated', 'Jira relationship processing reached the 10000-edge bound; the collection is partial.'); return; }
+    const reference = target(value);
+    const targetId = 'immutableId' in reference ? reference.immutableId : reference.displayKey;
+    const relation: Relationship = {
+      source: { ...identity }, target: reference, kind, sourceType, direction,
+      ...(immutableId === undefined ? {} : { immutableId }), ...(label === undefined ? {} : { label }),
+      sourceUrls: [
+        { url: immutableId === undefined ? `${origin}/rest/api/3/issue/${encodeURIComponent(identity.immutableId)}` : `${origin}/rest/api/3/issueLink/${encodeURIComponent(immutableId)}`, label: 'Relationship source' },
+        ...(targetId === undefined ? [] : [{ url: `${origin}/rest/api/3/issue/${encodeURIComponent(targetId)}`, label: 'Relationship target' }]),
+      ], vendorMetadata,
+    };
+    const signature = canonicalJson(relation);
+    if (seen.has(signature)) { problem('jira-relationships-duplicate', 'Duplicate relationship records were omitted; the collection is partial.'); return; }
+    seen.add(signature);
+    items.push(relation);
+  }
+  // Jira omits parent when unset. An unavailable array family is not known-empty.
+  if (!absent(fields.parent)) {
+    const parentType = object(fields.parent) && object(fields.parent.fields) && object(fields.parent.fields.issuetype) ? fields.parent.fields.issuetype : undefined;
+    if (!object(fields.parent)) problem('jira-parent-invalid', 'The Jira parent field had an unsupported shape; its unresolved reference was retained.');
+    add(fields.parent, parentType?.hierarchyLevel === 1 ? 'epic' : 'parent', 'parent', 'outbound', metadata(fields.parent, 'parent'));
+  }
+  const family = (name: string): readonly unknown[] => {
+    const value = fields[name];
+    if (!Array.isArray(value)) { problem(`jira-${name}-missing`, `The Jira ${name} field was absent or malformed; relationship coverage is partial.`); return []; }
+    if (value.length > maxRelationships) problem('jira-relationships-truncated', 'Jira relationship processing reached the 10000-edge bound; the collection is partial.');
+    return value.slice(0, maxRelationships);
+  };
+  for (const subtask of family('subtasks')) {
+    if (!object(subtask)) problem('jira-subtask-invalid', 'A Jira subtask reference had an unsupported shape; its unresolved reference was retained.');
+    add(subtask, 'subtask', 'subtasks', 'outbound', metadata(subtask, 'subtasks'));
+  }
+  for (const link of family('issuelinks')) {
+    if (!object(link)) { problem('jira-issue-link-invalid', 'An issue-link entry had no readable endpoints and was omitted.'); continue; }
+    const type = object(link.type) ? link.type : {};
+    const typeMetadata = namedMetadata(type, ['inward', 'outward']);
+    const sourceType = nonempty(type.name) ? type.name : 'issuelinks';
+    if (!nonempty(type.name)) problem('jira-issue-link-type-missing', 'An issue-link type name was unavailable; source field and available type metadata were retained.');
+    const linkId = sourceId(link.id);
+    if (linkId !== undefined) {
+      if (linkIds.has(linkId)) problem('jira-issue-link-id-repeated', 'An issue-link ID occurred more than once; conflicting edges were retained and exact duplicates omitted.');
+      linkIds.add(linkId);
+    }
+    const inward = !absent(link.inwardIssue); const outward = !absent(link.outwardIssue);
+    if (!inward && !outward) { problem('jira-issue-link-endpoint-missing', 'An issue-link entry had no readable endpoints and was omitted.'); continue; }
+    if (inward && outward) problem('jira-issue-link-direction-ambiguous', 'An issue-link entry exposed both end types; both source directions were retained without choosing one.');
+    for (const [field, direction, label] of [['inwardIssue', 'inbound', type.inward], ['outwardIssue', 'outbound', type.outward]] as const) {
+      if (absent(link[field])) continue;
+      if (!object(link[field])) problem('jira-issue-link-target-invalid', 'An issue-link target had an unsupported shape; its unresolved reference was retained.');
+      if (typeof label !== 'string') problem('jira-issue-link-label-missing', 'An issue-link end label was unavailable; direction and available source type metadata were retained.');
+      add(link[field], 'issue-link', sourceType, direction, { ...metadata(link[field], 'issuelinks'), end: field, ...(typeMetadata === undefined ? {} : { linkType: typeMetadata }) }, linkId, typeof label === 'string' ? label : undefined);
+    }
+  }
+  if (options.epicLinkField !== undefined) {
+    const value = fields[options.epicLinkField];
+    if (value === undefined) problem('jira-epic-link-missing', 'The configured legacy Epic Link field was absent; relationship coverage is partial.');
+    else if (value !== null && value !== '') {
+      if (!object(value) && typeof value !== 'string') problem('jira-epic-link-invalid', 'The configured legacy Epic Link field had an unsupported shape; its unresolved reference was retained.');
+      add(value, 'epic', options.epicLinkField, 'outbound', metadata(value, options.epicLinkField));
+    }
+  }
+  const diagnostics = [...problems.values()];
+  return diagnostics.length ? { state: 'partial', items, diagnostics: [diagnostics[0]!, ...diagnostics.slice(1)] } : { state: 'complete', items };
 }
 
 /** REST snapshots contain extant comments, not deletion tombstones. Absence is not deletion. */

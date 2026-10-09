@@ -122,8 +122,8 @@ comments do not establish deletion. Normalization preserves edit timestamps.
 
 Relationships and incremental change tracking return explicit unsupported gaps;
 these are separate roadmap tickets. The shared `readScopeSnapshot` consumer
-hydrates comments through this adapter and preserves the unsupported relationship
-state. Inspect nested collection/field states even when top-level listing is
+hydrates comments and typed relationships through this adapter, retaining
+explicit partial/inaccessible/unavailable collection states. Inspect nested collection/field states even when top-level listing is
 complete. See [normalization](jira-normalization.md) for rich-text limitations.
 
 ## Bounded transport behavior
