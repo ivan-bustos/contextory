@@ -158,11 +158,12 @@ test('Jira core snapshot traverses full tickets, all comment pages and relations
     assert.equal(result.items[0]?.relationships.state, 'complete');
   }
 });
-test('Jira authentication and incremental capabilities do not pretend to exist', async () => {
+test('Jira authentication is explicit and incremental coverage states its full-read limit', async () => {
   const { adapter, requests } = connector([]);
   assert.equal((await adapter.authenticate({ credentialReference: 'not-a-secret' })).state, 'unsupported');
   assert.equal(adapter.capabilities.relationships.state, 'supported');
-  assert.equal((await adapter.discoverChanges({ scopeId: 'configured' })).state, 'unsupported');
+  assert.equal(adapter.capabilities.changes.state, 'partial');
+  assert.deepEqual(adapter.capabilities.changes.modes, ['updated-since']);
   assert.equal(requests.length, 0);
 });
 test('Jira cancellation never becomes an empty successful scan', async () => {

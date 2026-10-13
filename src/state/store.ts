@@ -177,6 +177,26 @@ export class RunStateStore {
     }
     if (modified) this.save({ ...this.state, records: [...records.values()] });
   }
+  /** Reconciliation can invalidate completion without erasing prior exports or fabricating a failure. */
+  requeue(identities: readonly SourceIdentity[], options: { readonly retryFailed?: boolean } = {}): void {
+    this.assertActive();
+    const requested = new Set(identities.map(sourceIdentityKey));
+    const known = new Set(this.state.records.map(record => sourceIdentityKey(record.identity)));
+    if ([...requested].some(key => !known.has(key))) throw new StateError('undiscovered-record', 'Persist discovery before requeuing source work.');
+    let modified = false;
+    const records = this.state.records.map(record => {
+      if (!requested.has(sourceIdentityKey(record.identity))) return record;
+      if (record.status === 'failed' && options.retryFailed === true) {
+        modified = true;
+        const { failure: _failure, ...retry } = record.retry;
+        return { ...record, status: record.lastSuccessful ? 'changed' as const : 'pending' as const, retry };
+      }
+      if (record.status !== 'current') return record;
+      modified = true;
+      return { ...record, status: 'changed' as const };
+    });
+    if (modified) this.save({ ...this.state, records });
+  }
   beginAttempt(identity: SourceIdentity): void {
     this.assertActive(); const key = sourceIdentityKey(identity); let found = false;
     const records = this.state.records.map(record => {

@@ -11,7 +11,9 @@ The CLI supports help/version and validated noninteractive initialization plus
 configuration inspection. See [the configuration contract](configuration.md) for
 exact flags, schema, safety checks and redaction. Help/version do not read
 credentials or runtime state, access the network, or change Git. Configuration
-commands are local-only. Sync, status, pause, resume and review remain later work.
+commands are local-only. Bounded sync, resume, pause and redacted status are
+implemented for the offline fixture CLI and reusable source integration. Review
+remains later work. See [bounded sync](sync.md).
 
 `src/config` owns versioned, credential-free configuration and no-clobber init.
 `src/connectors/jira` owns pure rich-text/record normalization and source-specific
@@ -35,8 +37,13 @@ there is no offline access or refresh implementation. See
 [ADR 0002](decisions/0002-jira-authentication-proposal.md) and the
 [retrieval boundary](jira-retrieval.md). Jira relationship mapping and durable
 work/output are implemented as reusable APIs; see [snapshot export](snapshot-export.md).
-Bounded sync CLI orchestration, incremental discovery and reconciliation remain
-separate roadmap work. Absence from an export never silently deletes a concept.
+The `src/sync` layer coordinates bounded discovery, retrieval, durable export and
+progress, with private rebuildable normalized caches separated from metadata-only
+state. Jira incremental discovery uses overlapping time windows, while the
+`src/reconciliation` layer requires complete authoritative scans before recording
+conservative missing candidates. Absence never silently deletes a concept.
+See [incremental detection](incremental-sync.md), [reconciliation](reconciliation.md)
+and the [first live-release gates](first-export.md).
 
 The local package name/command is provisional `contextory`, version 0.0.0, private.
 Registry availability and future publication are separate decisions. `npm exec

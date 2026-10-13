@@ -1,14 +1,15 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { validateBundle } from '../dist/export/okf.js';
 const npmCli = process.env.npm_execpath;
 if (!npmCli) throw new Error('Run this check through npm run pack:check');
 const temporary = mkdtempSync(join(tmpdir(), 'contextory-pack-'));
-function run(args, cwd = process.cwd()) {
+function run(args, cwd = process.cwd(), expectedStatus = 0) {
   const result = spawnSync(process.execPath, [npmCli, ...args], { cwd, encoding: 'utf8' });
   if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(`${args.join(' ')}\n${result.stderr}\n${result.stdout}`);
+  if (result.status !== expectedStatus) throw new Error(`${args.join(' ')}\n${result.stderr}\n${result.stdout}`);
   return result.stdout;
 }
 try {
@@ -24,5 +25,26 @@ try {
   const common = ['exec', '--yes', '--ignore-scripts', '--package', archive, '--', 'contextory'];
   if (run([...common, '--version'], temporary).trim() !== pkg.version) throw new Error('Tarball version mismatch');
   if (!run([...common, '--help'], temporary).includes('Usage: contextory')) throw new Error('Tarball help missing');
-  console.log(`Verified local npx-compatible tarball: ${files.length} allowlisted files, help/version passed.`);
+  const workspace = join(temporary, 'clean-workspace'); mkdirSync(workspace);
+  run([...common, 'init', '--connector', 'storyboard-fixture', '--output', 'knowledge', '--batch-size', '1'], workspace);
+  const partial = JSON.parse(run([...common, 'sync', '--json'], workspace, 3));
+  if (partial.status !== 'incomplete' || partial.counts.current !== 1) throw new Error('Packed bounded sync did not checkpoint one item');
+  const resumed = JSON.parse(run([...common, 'resume', '--repetitions', '10', '--json'], workspace));
+  if (resumed.status !== 'complete' || resumed.counts.current !== 3) throw new Error('Packed resume did not finish fixture export');
+  const status = JSON.parse(run([...common, 'status', '--json'], workspace));
+  if (status.status !== 'complete' || status.counts.current !== 3) throw new Error('Packed status did not report durable completed work');
+  if (!readFileSync(join(workspace, 'knowledge/generated/index.md'), 'utf8').includes('okf_version')) throw new Error('Packed export did not produce an OKF bundle');
+  if (readdirSync(join(workspace, 'knowledge/generated/concepts')).filter(path => path.endsWith('.md')).length !== 4) throw new Error('Packed export produced missing or duplicate concepts');
+  const bundle = {};
+  const collect = (directory, prefix = '') => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const name = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) collect(join(directory, entry.name), name);
+      else if (name.endsWith('.md') && name !== 'README.md') bundle[name] = readFileSync(join(directory, entry.name), 'utf8');
+    }
+  };
+  collect(join(workspace, 'knowledge/generated'));
+  const validation = validateBundle(bundle, { profile: true });
+  if (!validation.valid || validation.diagnostics.length) throw new Error('Packed CLI produced a bundle that failed pinned profile/link validation');
+  console.log(`Verified local npx-compatible tarball: ${files.length} allowlisted files; help/version and clean init, bounded sync, resume, status/export passed.`);
 } finally { rmSync(temporary, { recursive: true, force: true }); }
