@@ -50,6 +50,8 @@ export type ChangeCheckpoint =
 export interface SourceChange {
   readonly identity: SourceIdentity;
   readonly kind: 'upsert' | 'delete' | 'inaccessible';
+  /** Optional revision hint for retry scheduling, never proof of unchanged content. */
+  readonly sourceUpdatedAt?: string;
 }
 
 export type ChangePage =

@@ -100,6 +100,29 @@ test('OAuth endpoint/method/body allowlist prevents arbitrary token destinations
   ]) await assert.rejects(f.session.transport(request), error => error instanceof JiraTransportError && error.code === 'request-denied');
   assert.equal(f.requests.length, 0); assert.equal(f.resolutions(), 0);
 });
+test('OAuth search permits only ID discovery or the narrow ID/updated revision projection', async () => {
+  for (const fields of [['id'], ['id', 'updated']]) {
+    const f = fixture([json(resource()), json({ issues: [], isLast: true })]);
+    await f.session.transport({ ...input(), method: 'POST', path: '/rest/api/3/search/jql', body: { jql: 'project=TEST', maxResults: 10, fields } });
+    assert.equal(f.requests.length, 2);
+    assert.deepEqual(JSON.parse(String(f.requests[1]?.init?.body)).fields, fields);
+    assert.equal(f.requests[1]?.url, 'https://api.atlassian.com/ex/jira/synthetic-cloud/rest/api/3/search/jql');
+  }
+  const denied = fixture([]);
+  for (const fields of [[], ['updated'], ['updated', 'id'], ['id', 'summary'], ['id', 'updated', 'summary'], ['id', '*all']]) {
+    await assert.rejects(denied.session.transport({ ...input(), method: 'POST', path: '/rest/api/3/search/jql', body: { jql: 'project=TEST', maxResults: 10, fields } }), error => error instanceof JiraTransportError && error.code === 'request-denied');
+  }
+  assert.equal(denied.requests.length, 0);
+  assert.equal(denied.resolutions(), 0);
+});
+test('authenticated Jira incremental discovery carries source revision hints through the real allowlist', async () => {
+  const f = fixture([json(resource()), json({ issues: [{ id: '1', fields: { updated: '2026-10-08T00:00:00.000+0000' } }], isLast: true })]);
+  const connector = createAuthenticatedJiraConnector(config(), { ...f.dependencies, retry: { maxAttempts: 1 } });
+  const result = await connector.discoverChanges({ scopeId: 'configured' });
+  if (result.state !== 'page') return assert.fail();
+  assert.equal(result.items[0]?.sourceUpdatedAt, '2026-10-08T00:00:00.000+00:00');
+  assert.deepEqual(JSON.parse(String(f.requests[1]?.init?.body)).fields, ['id', 'updated']);
+});
 test('OAuth rejects redirect responses without following attacker locations', async () => {
   const f = fixture([new Response(null, { status: 302, headers: { location: 'https://evil.example/' } })]);
   const auth = await f.session.authenticate();

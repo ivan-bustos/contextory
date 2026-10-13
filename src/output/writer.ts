@@ -52,6 +52,16 @@ export interface OutputResult {
   /** Safe generated-relative paths. Existing user content is never overwritten. */
   readonly conflicts: readonly string[];
 }
+/** Read-only, manifest-validated inventory. Paths are configuration-root-relative; file content is never returned. */
+export interface OutputInventory {
+  readonly state: 'untracked' | 'verified' | 'conflict' | 'in-progress';
+  readonly files: readonly {
+    readonly outputPath: string;
+    readonly expectedHash: string;
+    readonly actualHash: string | null;
+    readonly status: 'verified' | 'missing' | 'modified';
+  }[];
+}
 interface Manifest { schemaVersion: 1; generated: string; outputHash: string; files: Record<string, string> }
 interface Change { path: string; before: string | null; after: string | null; stage: string | null }
 interface Journal {
@@ -211,6 +221,36 @@ export function verifyDurableExportReceipt(receipt: unknown, expected: { readonl
   } catch { return false; }
 }
 
+function inspectOutputInventory(root: string, generated: string, runtime: string): OutputInventory {
+  if (json(join(runtime, 'pending.json')) !== undefined) return { state: 'in-progress', files: [] };
+  const stored = json(join(runtime, 'manifest.json'));
+  if (stored === undefined) return { state: 'untracked', files: [] };
+  const validated = manifest(stored, generated);
+  const files = Object.entries(validated.files).map(([path, expectedHash]) => {
+    const actualHash = currentHash(join(root, generated, path));
+    return { outputPath: `${generated}/${path}`, expectedHash, actualHash,
+      status: actualHash === expectedHash ? 'verified' as const : actualHash === null ? 'missing' as const : 'modified' as const };
+  });
+  // A read-only observer may overlap an output transaction. Never call that current.
+  if (json(join(runtime, 'pending.json')) !== undefined || JSON.stringify(json(join(runtime, 'manifest.json'))) !== JSON.stringify(stored)) return { state: 'in-progress', files };
+  return { state: files.every(file => file.status === 'verified') ? 'verified' : 'conflict', files };
+}
+/** Safe read-only status without a lease. An active run is explicitly non-authoritative. */
+export function readOutputInventory(options: { readonly root: string; readonly config: ContextoryConfig }): OutputInventory {
+  try {
+    const root = resolve(options.root); const config = validateConfig(options.config);
+    const runtime = join(root, config.runtime.directory, 'state/output');
+    for (const path of [root, join(root, config.output.generated), join(root, config.runtime.directory, 'state')]) safePath(path, 'directory');
+    const locked = (): boolean => [join(root, config.runtime.directory, 'state/run.lock'), join(root, config.output.generated, '.contextory-run.lock')].some(path => { safePath(path, 'file'); return stat(path) !== undefined; });
+    if (locked()) return { state: 'in-progress', files: [] };
+    const result = inspectOutputInventory(root, config.output.generated, runtime);
+    return locked() ? { state: 'in-progress', files: result.files } : result;
+  } catch (error) {
+    if (error instanceof OutputError) throw error;
+    throw new OutputError('inventory-unavailable', 'Unable to inspect the managed output inventory safely. No source values were displayed.');
+  }
+}
+
 /** Local, single-writer transaction engine. A state-store lease is mandatory. */
 export class RecoverableOutputWriter {
   readonly root: string;
@@ -242,6 +282,16 @@ export class RecoverableOutputWriter {
       const recognized = ['stale-export', 'undiscovered-record', 'invalid-export', 'run-unavailable', 'checkpoint-write-failed'];
       throw new OutputError(code === 'ENOSPC' ? 'disk-full' : ['EACCES', 'EPERM'].includes(code ?? '') ? 'permission-denied' : recognized.includes(code ?? '') ? code! : 'interrupted', 'Output did not finish. Source values were not displayed; keep the private recovery data and retry after resolving the local failure.');
     }
+  }
+  /** Inspect managed output without adopting, replacing, or deleting any generated or human file. */
+  inventory(): OutputInventory {
+    return this.protected(() => {
+      this.guard();
+      const result = inspectOutputInventory(this.root, this.config.output.generated, this.runtime);
+      if (result.state === 'in-progress') outputFailure('recovery-required', 'Recover the pending output transaction before inspecting its final inventory.');
+      this.guard();
+      return result;
+    });
   }
   write(bundle: KnowledgeBundle, options: OutputWriteOptions): OutputResult {
     return this.protected(() => {

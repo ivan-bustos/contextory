@@ -18,7 +18,7 @@ for (const args of [[], ['--help'], ['-h']]) test(`help ${args.join(' ')}`, () =
 for (const flag of ['--version', '-v']) test(flag, () => {
   const result = cli([flag]); assert.equal(result.status, 0); assert.equal(result.stdout.trim(), version); assert.equal(result.stderr, '');
 });
-for (const args of [['sync'], ['--unknown'], ['--help', 'sync'], ['--version', '--help'], ['--help', '--token=secret-value']]) test(`reject ${args[0]} arguments`, () => {
+for (const args of [['--unknown'], ['--help', 'sync'], ['--version', '--help'], ['--help', '--token=secret-value']]) test(`reject ${args[0]} arguments`, () => {
   const result = cli(args); assert.equal(result.status, 2); assert.equal(result.stdout, ''); assert.match(result.stderr, /Unsupported/); assert.doesNotMatch(result.stderr, /secret-value/);
 });
 

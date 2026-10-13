@@ -1,9 +1,14 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { FixtureSyncSource, formatProgress, readSyncStatus, requestPause, runSync } from '../sync/index.js';
+import { StateError } from '../state/index.js';
+import { ReconciliationError } from '../reconciliation/index.js';
 import { ConfigError, createConfig, DEFAULT_CONFIG_FILE, initialize, inspectConfig, loadConfig } from '../config/index.js';
 
 const version = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
-const HELP = `Contextory ${version}\n\nPortable, source-linked requirements knowledge.\n\nUsage: contextory [--help | --version]\n       contextory init --connector NAME --output PATH [options]\n       contextory config <validate | inspect> [--config PATH]\n       contextory config inspect [--config PATH] [--show-values]\n\nInitialization:\n  --connector NAME       jira-cloud or storyboard-fixture\n  --instance ID          Stable source instance (Jira cloud ID)\n  --site-url URL         Jira HTTPS site origin\n  --project VALUE        Project scope (mutually exclusive with --jql)\n  --jql VALUE            Exact JQL; no filters or ordering are added\n  --output PATH          Relative knowledge directory, beside the config\n  --use-default-output   Explicitly choose knowledge/contextory\n  --output-mode MODE     code-repository (default) or knowledge-repository\n  --config PATH          Config file (default: contextory.config.json)\n  --credential-reference ref:NAME  External reference label only, never a secret\n  --acceptance-criteria-field ID   Exact source field ID; optional\n  --batch-size N         1..100 (default: 50)\n  --repetitions N        1..10000 (default: 1)\n  --max-tickets N        1..10000000 (default: 1000)\n  --max-duration-seconds N  1..604800 (default: 300)\n\nOptions:\n  -h, --help     Show help\n  -v, --version  Show version\n\nAll commands are noninteractive. init creates local config/layout only.\ninspect redacts source values/paths by default; --show-values reveals those\nfor local review. Credential references are always redacted.\nJira uses the approved OAuth 2.0 (3LO) method. Real app/login setup is pending.\nNo live retrieval or login is wired into this CLI; configuration commands never\nresolve references, read credentials, open a browser, or access the network.\nSync, status, pause, resume and review remain future commands.\n`;
+const HELP = `Contextory ${version}\n\nPortable, source-linked requirements knowledge.\n\nUsage: contextory [--help | --version]\n       contextory init --connector NAME --output PATH [options]\n       contextory config <validate | inspect> [--config PATH]\n       contextory config inspect [--config PATH] [--show-values]\n       contextory <sync | resume> [--config PATH] [limits] [--json]\n       contextory <status | pause> [--config PATH] [--json]\n\nInitialization:\n  --connector NAME       jira-cloud or storyboard-fixture\n  --instance ID          Stable source instance (Jira cloud ID)\n  --site-url URL         Jira HTTPS site origin\n  --project VALUE        Project scope (mutually exclusive with --jql)\n  --jql VALUE            Exact JQL; no filters or ordering are added\n  --output PATH          Relative knowledge directory, beside the config\n  --use-default-output   Explicitly choose knowledge/contextory\n  --output-mode MODE     code-repository (default) or knowledge-repository\n  --config PATH          Config file (default: contextory.config.json)\n  --credential-reference ref:NAME  External reference label only, never a secret\n  --acceptance-criteria-field ID   Exact source field ID; optional\n  --batch-size N         1..100 (default: 50)\n  --repetitions N        1..10000 (default: 1)\n  --max-tickets N        1..10000000 (default: 1000)\n  --max-duration-seconds N  1..604800 (default: 300)\n\nOptions:\n  -h, --help     Show help\n  -v, --version  Show version\n\nAll commands are noninteractive. init creates local config/layout only.\ninspect redacts source values/paths by default; --show-values reveals those\nfor local review. Credential references are always redacted.\nJira uses the approved OAuth 2.0 (3LO) method. Real app/login setup is pending.\nNo live retrieval or login is wired into this CLI; configuration commands never\nresolve references, read credentials, open a browser, or access the network.\nSync/resume run the built-in synthetic fixture without network access.\nLimits can override config for one invocation. --max-attempts 1..100 (default3),\n--retry-delay-seconds 0..86400 (default30), --retry-failed, --reconcile, and\n--recover-locks are optional. --recover-last-good explicitly restores the prior\ncheckpoint when corrupt. status is read-only; pause requests a durable safe stop.\nExit codes: 0 complete/status/pause, 3 incomplete, 2 configuration/setup/safety error.\nJira sync requires an injected authenticated library source; live CLI setup is gated.\n`;
 const INIT_FLAGS = ['--connector', '--instance', '--site-url', '--project', '--jql', '--output', '--output-mode', '--config', '--credential-reference', '--acceptance-criteria-field', '--batch-size', '--repetitions', '--max-tickets', '--max-duration-seconds'];
 function unsupported(): never { throw new ConfigError('Unsupported command or arguments. Run contextory --help.'); }
 function flags(args: string[], allowed: readonly string[], booleans: readonly string[] = []): Map<string, string> {
@@ -24,10 +29,37 @@ function optionalNumber(values: Map<string, string>, flag: string): number | und
   if (!/^[0-9]+$/u.test(text) || !Number.isSafeInteger(Number(text))) throw new ConfigError('Numeric limits require positive decimal integers.');
   return Number(text);
 }
-export function run(args: string[], cwd = process.cwd()): { code: number; stdout: string; stderr: string } {
+export async function run(args: string[], cwd = process.cwd()): Promise<{ code: number; stdout: string; stderr: string }> {
   if (args.length === 0 || (args.length === 1 && ['--help', '-h'].includes(args[0]!))) return { code: 0, stdout: HELP, stderr: '' };
   if (args.length === 1 && ['--version', '-v'].includes(args[0]!)) return { code: 0, stdout: `${version}\n`, stderr: '' };
   try {
+    if (['sync', 'resume', 'status', 'pause'].includes(args[0] ?? '')) {
+      const active = args[0] === 'sync' || args[0] === 'resume';
+      const numericFlags = ['--batch-size', '--repetitions', '--max-tickets', '--max-duration-seconds', '--max-attempts', '--retry-delay-seconds'];
+      const values = flags(args.slice(1), ['--config', ...(active ? numericFlags : [])], ['--json', ...(active ? ['--recover-locks', '--recover-last-good', '--retry-failed', '--reconcile'] : [])]);
+      const path = values.get('--config') ?? DEFAULT_CONFIG_FILE;
+      const config = loadConfig(path, cwd); const root = dirname(resolve(realpathSync(cwd), path));
+      const numeric = (flag: string): number | undefined => optionalNumber(values, flag);
+      if (!active) {
+        const result = args[0] === 'status' ? readSyncStatus({ root, config }) : requestPause({ root, config });
+        return { code: 0, stdout: formatProgress(result, values.has('--json')), stderr: '' };
+      }
+      if (config.source.connector !== 'storyboard-fixture') throw new ConfigError('Live Jira sync is setup-gated. Use the authenticated JiraSyncSource library API after approved OAuth app/login setup; this CLI does not resolve credentials or access Jira.');
+      const limits: Record<string, number> = {};
+      for (const [flag, name] of [['--batch-size', 'batchSize'], ['--repetitions', 'repetitions'], ['--max-tickets', 'maxTickets'], ['--max-duration-seconds', 'maxDurationSeconds']] as const) {
+        const number = numeric(flag); if (number !== undefined) limits[name] = number;
+      }
+      const controller = new AbortController(); const stop = (): void => controller.abort();
+      process.on('SIGINT', stop); process.on('SIGTERM', stop);
+      try {
+        const maxAttempts = numeric('--max-attempts'); const delaySeconds = numeric('--retry-delay-seconds');
+        const result = await runSync({ root, config, source: new FixtureSyncSource(config), mode: args[0] as 'sync' | 'resume', limits,
+          retry: { ...(maxAttempts === undefined ? {} : { maxAttempts }), ...(delaySeconds === undefined ? {} : { delaySeconds }) },
+          recoverLocks: values.has('--recover-locks'), retryFailed: values.has('--retry-failed'), reconcile: values.has('--reconcile'),
+          ...(values.has('--recover-last-good') ? { recovery: 'last-good' as const } : {}), signal: controller.signal });
+        return { code: result.status === 'complete' ? 0 : 3, stdout: formatProgress(result, values.has('--json')), stderr: '' };
+      } finally { process.off('SIGINT', stop); process.off('SIGTERM', stop); }
+    }
     if (args[0] === 'config' && ['validate', 'inspect'].includes(args[1] ?? '')) {
       const values = flags(args.slice(2), ['--config'], args[1] === 'inspect' ? ['--show-values'] : []);
       const config = loadConfig(values.get('--config') ?? DEFAULT_CONFIG_FILE, cwd);
@@ -52,10 +84,17 @@ export function run(args: string[], cwd = process.cwd()): { code: number; stdout
     const result = initialize(config, values.get('--config') ?? DEFAULT_CONFIG_FILE, cwd);
     return { code: 0, stdout: `${result.state === 'created' ? 'Initialized local configuration and separate generated, human notes, and private runtime directories.' : 'Configuration already matches; existing files were preserved.'}\nNo source data was retrieved. ${config.source.connector === 'jira-cloud' ? 'Jira OAuth 2.0 (3LO) is selected; real authentication setup remains pending. Any external reference was stored only as an unverified label.' : 'The selected fixture is synthetic and requires no credentials.'}\n`, stderr: '' };
   } catch (cause) {
-    return { code: 2, stdout: '', stderr: `${cause instanceof ConfigError ? cause.message : 'Unable to complete the command safely. No input values were displayed.'}\n` };
+    return { code: 2, stdout: '', stderr: `${cause instanceof ConfigError || cause instanceof StateError || cause instanceof ReconciliationError ? cause.message : 'Unable to complete the command safely. No input values were displayed.'}\n` };
   }
 }
-const result = run(process.argv.slice(2));
-process.stdout.write(result.stdout);
-process.stderr.write(result.stderr);
-process.exitCode = result.code;
+function isEntrypoint(): boolean {
+  if (!process.argv[1]) return false;
+  try { return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href; }
+  catch { return false; }
+}
+if (isEntrypoint()) {
+  const result = await run(process.argv.slice(2));
+  process.stdout.write(result.stdout);
+  process.stderr.write(result.stderr);
+  process.exitCode = result.code;
+}

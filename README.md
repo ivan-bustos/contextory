@@ -4,18 +4,17 @@ Portable, source-linked requirements knowledge. Jira Cloud is the first adapter 
 
 ## Status
 
-Current build: validated initialization/configuration, canonical OKF profile,
-normalized connector contract, fixture-tested Jira discovery, detail/comment
-retrieval and rich-text normalization, plus reusable OAuth 2.0 (3LO) components
-and source-bound authenticated transport tested with simulated credentials.
-**Not yet a usable live Jira exporter.** OAuth is owner-approved; real app
-registration and deployment setup remain pending. The CLI has no login or live
-Jira connection. Confidential app secrets must stay in a trusted service, never
-in the distributed CLI. Typed source relationships, recoverable JSON state, protected output writes and
-validated normalized-snapshot export are implemented as reusable APIs. Bounded
-sync CLI orchestration, incremental retrieval and reconciliation remain separate
-tickets. See the [snapshot export contract](docs/snapshot-export.md).
-No package has been published.
+Current build: a bounded, resumable local export preview, with durable queues,
+protected writes, incremental Jira change discovery, conservative reconciliation,
+and portable source-linked OKF bundles. The synthetic fixture CLI runs without
+credentials or AI. See the [first-export guide](docs/first-export.md),
+[bounded sync commands](docs/sync.md), and [acceptance evidence](docs/phase-one-evidence.md).
+
+**Not yet a production live Jira CLI.** OAuth 2.0 (3LO) components and the
+source-bound read-only Jira transport are tested with simulated credentials.
+Real app registration, confidential-service hosting, login wiring, consent and a
+live Jira smoke test remain setup/release gates. Secrets stay in a trusted
+service, never in the distributed CLI. No package has been published.
 
 ## Develop and verify
 
@@ -46,7 +45,10 @@ Separate commands: `build`, `lint`, `typecheck`, `test`, `pack:check`.
 [Relationships](docs/relationships.md) ·
 [Durable sync state](docs/sync-state.md) ·
 [Output recovery](docs/output-recovery.md) ·
-[Normalized snapshot export](docs/snapshot-export.md)
+[Normalized snapshot export](docs/snapshot-export.md) ·
+[Incremental detection](docs/incremental-sync.md) ·
+[Reconciliation](docs/reconciliation.md) ·
+[First-export guide and release checklist](docs/first-export.md)
 
 ## Safety boundaries
 

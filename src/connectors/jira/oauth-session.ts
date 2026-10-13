@@ -194,7 +194,7 @@ export class JiraOAuthSession {
       const input = request.body;
       if (!object(input) || Object.keys(input).some(key => !['jql', 'maxResults', 'fields', 'nextPageToken'].includes(key)) || typeof input.jql !== 'string' || !input.jql.trim()
         || !Number.isSafeInteger(input.maxResults) || Number(input.maxResults) < 1 || Number(input.maxResults) > 100
-        || !Array.isArray(input.fields) || input.fields.length !== 1 || input.fields[0] !== 'id'
+        || !Array.isArray(input.fields) || !(input.fields.length === 1 && input.fields[0] === 'id' || input.fields.length === 2 && input.fields[0] === 'id' && input.fields[1] === 'updated')
         || input.nextPageToken !== undefined && (typeof input.nextPageToken !== 'string' || input.nextPageToken.length > 8192)) reject('request-denied');
       body = JSON.stringify(input);
       if (body.length > 150_000) reject('request-denied');

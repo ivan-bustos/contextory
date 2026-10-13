@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
-import type { Connector, ConnectorCapabilities, Page, PageRequest, ChangePage, Authentication, SourceScope } from '../contract.js';
+import type { Connector, ConnectorCapabilities, Page, PageRequest, ChangePage, ChangeCheckpoint, Authentication, SourceScope } from '../contract.js';
 import type { Diagnostic, Diagnostics, NormalizedTicket, Relationship, RetrievalGap, SourceComment, SourceIdentity } from '../../core/model.js';
-import { normalizeJiraIssue, normalizeJiraComment, normalizeJiraRelationships } from './normalize.js';
+import { normalizeJiraIssue, normalizeJiraComment, normalizeJiraRelationships, normalizeJiraTimestamp } from './normalize.js';
 import { cancelled, createJiraRequester, fail, JiraFailure } from './transport.js';
 import type { JiraTransport, RetryPolicy } from './transport.js';
+import { isTimestamp } from '../../core/evidence.js';
+import { DEFAULT_JIRA_OVERLAP_MS, jiraUpdatedSinceJql } from './incremental.js';
 
 export interface JiraConnectorOptions {
   readonly instance: string;
@@ -15,6 +17,8 @@ export interface JiraConnectorOptions {
   readonly epicLinkField?: string;
   readonly retry?: RetryPolicy;
   readonly now?: () => string;
+  /** Inclusive discovery overlap; complete periodic reads still remain required. */
+  readonly changeOverlapMs?: number;
 }
 interface Cursor {
   version: 1;
@@ -26,6 +30,11 @@ interface Cursor {
   position: string;
   total?: number;
   uncertain: boolean;
+  checkpoint?: string;
+}
+interface DiscoveryIdentity {
+  readonly identity: SourceIdentity;
+  readonly sourceUpdatedAt?: string;
 }
 function object(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
 function id(value: unknown): value is string { return typeof value === 'string' && /^\d+$/.test(value) && value.length <= 64; }
@@ -40,7 +49,6 @@ function page<T>(items: readonly T[], nextCursor: string | null, diagnostics: Di
     : { state: 'page', items, nextCursor, coverage: 'complete' };
 }
 const moving = () => diagnostic('jira-changing-results', 'Jira results changed or repeated during pagination. The scan is partial; restart before reconciliation.');
-const unsupported = (message: string) => ({ state: 'unsupported' as const, diagnostic: diagnostic('not-implemented', message) });
 
 /** Fixture-tested Jira adapter. Raw injected transports require explicit authentication; use the OAuth factory for authenticated source reads. */
 export class JiraConnector implements Connector {
@@ -52,11 +60,13 @@ export class JiraConnector implements Connector {
     scopeDiscovery: { state: 'partial', diagnostic: diagnostic('configured-scope-only', 'Only the explicitly configured scope is listed; account-wide project discovery is not implemented.') },
     tickets: { state: 'supported' }, comments: { state: 'supported' },
     relationships: { state: 'supported' },
-    changes: { ...unsupported('Incremental changes and reconciliation are tracked separately.'), modes: [] },
+    changes: { state: 'partial', diagnostic: diagnostic('jira-periodic-full-read-required', 'Timestamp discovery requires periodic full issue, comment and relationship reads. Jira search is eventually consistent and timestamp coverage is not guaranteed for every change.'), modes: ['updated-since'] },
   };
   private readonly options: JiraConnectorOptions;
   private readonly request: ReturnType<typeof createJiraRequester>;
   private readonly binding: string;
+  /** Opaque source/configuration binding for adapter-owned durable checkpoints. */
+  get checkpointBinding(): string { return this.binding; }
   constructor(options: JiraConnectorOptions) {
     if (!options.instance.trim() || options.instance !== options.instance.trim() || /[\u0000-\u001f\u007f]/u.test(options.instance) || options.instance.length > 255 || !['project', 'jql'].includes(options.scope.kind)
       || !options.scope.value.trim() || options.scope.value.length > 100_000 || /\x00/.test(options.scope.value)
@@ -66,10 +76,11 @@ export class JiraConnector implements Connector {
     if (site.protocol !== 'https:' || site.username || site.password || site.search || site.hash || site.pathname !== '/' || site.port || options.siteUrl !== options.siteUrl.trim() || /[\u0000-\u0020\u007f\\]/u.test(options.siteUrl)) throw new Error('Jira site URL must be an HTTPS origin without credentials.');
     if (options.acceptanceCriteriaField !== undefined && !/^customfield_\d+$/.test(options.acceptanceCriteriaField)) throw new Error('Acceptance criteria require an explicit Jira customfield ID.');
     if (options.epicLinkField !== undefined && !/^customfield_\d+$/.test(options.epicLinkField)) throw new Error('Epic links require an explicit Jira customfield ID.');
+    if (options.changeOverlapMs !== undefined && (!Number.isSafeInteger(options.changeOverlapMs) || options.changeOverlapMs < 60_000 || options.changeOverlapMs > 86_400_000)) throw new Error('Jira change overlap must be from one minute to twenty-four hours.');
     this.options = { ...options, scope: { ...options.scope }, siteUrl: site.origin };
     this.instance = options.instance;
     this.request = createJiraRequester(options.transport, options.retry);
-    this.binding = createHash('sha256').update(JSON.stringify([this.id, this.instance, site.origin, options.scope.kind, options.scope.value, options.acceptanceCriteriaField ?? null, options.epicLinkField ?? null])).digest('hex');
+    this.binding = createHash('sha256').update(JSON.stringify([this.id, this.instance, site.origin, options.scope.kind, options.scope.value, options.acceptanceCriteriaField ?? null, options.epicLinkField ?? null, options.changeOverlapMs ?? DEFAULT_JIRA_OVERLAP_MS])).digest('hex');
   }
   async authenticate(request?: { readonly credentialReference?: string; readonly signal?: AbortSignal }): Promise<Authentication> {
     cancelled(request?.signal);
@@ -82,7 +93,8 @@ export class JiraConnector implements Connector {
     return { state: 'page', coverage: 'complete', nextCursor: null, items: [{ id: this.scopeId, name: this.options.scope.value, sourceUrls: [{ url: this.options.siteUrl }], vendorMetadata: { kind: this.options.scope.kind, configuredOnly: true } }] };
   }
   private cursor(resource: string, encoded?: string): Cursor {
-    if (encoded === undefined) return { version: 1, binding: this.binding, resource, createdAt: Date.now(), seen: [], tokens: [], position: resource === 'search' ? '' : '0', uncertain: false };
+    const search = resource === 'search' || resource.startsWith('changes:');
+    if (encoded === undefined) return { version: 1, binding: this.binding, resource, createdAt: Date.now(), seen: [], tokens: [], position: search ? '' : '0', uncertain: false };
     try {
       if (!/^[A-Za-z0-9_-]+$/.test(encoded) || encoded.length > 2_000_000) throw new Error();
       const raw: unknown = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
@@ -91,8 +103,9 @@ export class JiraConnector implements Connector {
         || !Array.isArray(raw.seen) || raw.seen.length > 100_000 || !raw.seen.every(id) || new Set(raw.seen).size !== raw.seen.length
         || !Array.isArray(raw.tokens) || raw.tokens.length > 10_000 || !raw.tokens.every(x => typeof x === 'string' && x.length <= 8192)
         || typeof raw.position !== 'string' || raw.position.length > 8192 || typeof raw.uncertain !== 'boolean'
-        || (raw.total !== undefined && (!Number.isSafeInteger(raw.total) || Number(raw.total) < 0))) throw new Error();
-      if (resource !== 'search' && (!/^\d+$/.test(raw.position) || !Number.isSafeInteger(Number(raw.position)))) throw new Error();
+        || (raw.total !== undefined && (!Number.isSafeInteger(raw.total) || Number(raw.total) < 0))
+        || (raw.checkpoint !== undefined && !isTimestamp(raw.checkpoint))) throw new Error();
+      if (!search && (!/^\d+$/.test(raw.position) || !Number.isSafeInteger(Number(raw.position)))) throw new Error();
       return raw as unknown as Cursor;
     } catch { throw fail('jira-cursor', 'Invalid, expired or differently scoped Jira checkpoint. Restart the scan.'); }
   }
@@ -113,27 +126,35 @@ export class JiraConnector implements Connector {
   }
   /** Discovery can be durably queued using immutable IDs and the opaque nextCursor. */
   async discoverTicketIds(request: PageRequest & { readonly scopeId: string }): Promise<Page<SourceIdentity>> {
+    const result = await this.discoverIds(request, 'search');
+    return result.state === 'page' ? { ...result, items: result.items.map(item => item.identity) } : result;
+  }
+  private async discoverIds(request: PageRequest & { readonly scopeId: string }, resource: string, jqlOverride?: string, checkpoint?: string): Promise<Page<DiscoveryIdentity>> {
     try {
       cancelled(request.signal);
       if (request.scopeId !== this.scopeId) throw fail('jira-scope', 'Use the explicitly configured Jira scope.');
       const maxResults = this.pageSize(request);
-      const cursor = this.cursor('search', request.pageCursor);
+      const cursor = this.cursor(resource, request.pageCursor);
+      if (checkpoint !== undefined && request.pageCursor === undefined) cursor.checkpoint = checkpoint;
       if (this.options.scope.kind === 'project' && request.pageCursor === undefined) {
         // Jira can hide restricted projects from search as an empty set. Check it explicitly.
         const project = await this.request({ method: 'GET', path: `/rest/api/3/project/${encodeURIComponent(this.options.scope.value)}` }, request.signal);
         if (!object(project) || !id(project.id)) throw fail('jira-project-response', 'Jira returned an invalid project response.');
       }
-      const jql = this.options.scope.kind === 'jql' ? this.options.scope.value : `project = "${this.options.scope.value}"`;
-      const raw = await this.request({ method: 'POST', path: '/rest/api/3/search/jql', body: { jql, maxResults, fields: ['id'], ...(cursor.position ? { nextPageToken: cursor.position } : {}) } }, request.signal);
+      const jql = jqlOverride ?? (this.options.scope.kind === 'jql' ? this.options.scope.value : `project = "${this.options.scope.value}"`);
+      const revisions = resource.startsWith('changes:');
+      const raw = await this.request({ method: 'POST', path: '/rest/api/3/search/jql', body: { jql, maxResults, fields: revisions ? ['id', 'updated'] : ['id'], ...(cursor.position ? { nextPageToken: cursor.position } : {}) } }, request.signal);
       if (!object(raw) || !Array.isArray(raw.issues) || raw.issues.length > maxResults || typeof raw.isLast !== 'boolean') throw fail('jira-response', 'Jira search returned malformed pagination or issue data.');
       const diagnostics: Diagnostic[] = cursor.uncertain ? [moving()] : [];
       const seen = new Set(cursor.seen);
-      const items: SourceIdentity[] = [];
+      const items: DiscoveryIdentity[] = [];
       for (const issue of raw.issues) {
         if (!object(issue) || !id(issue.id)) { diagnostics.push(diagnostic('jira-invalid-issue', 'A discovery result had no valid immutable ID and could not be queued.')); continue; }
         if (seen.has(issue.id)) { diagnostics.push(moving()); continue; }
         seen.add(issue.id);
-        items.push({ connector: this.id, instance: this.instance, immutableId: issue.id });
+        const updated = normalizeJiraTimestamp(revisions && object(issue.fields) ? issue.fields.updated : undefined);
+        items.push({ identity: { connector: this.id, instance: this.instance, immutableId: issue.id },
+          ...(updated.state === 'available' ? { sourceUpdatedAt: updated.value } : {}) });
       }
       cursor.seen = [...seen];
       if (seen.size > 100_000) diagnostics.push(diagnostic('jira-scan-limit', 'Jira scan identity limit reached. Narrow the scope; reconciliation is incomplete.'));
@@ -233,8 +254,23 @@ export class JiraConnector implements Connector {
       return relationships;
     } catch (error) { return gap(error); }
   }
-  async discoverChanges(request: PageRequest & { readonly scopeId: string }): Promise<ChangePage> {
-    cancelled(request.signal);
-    return unsupported('Incremental Jira change tracking is not implemented; discovery is not a reconciliation proof.');
+  async discoverChanges(request: PageRequest & { readonly scopeId: string; readonly since?: ChangeCheckpoint }): Promise<ChangePage> {
+    try {
+      cancelled(request.signal);
+      const scope = this.options.scope.kind === 'jql' ? this.options.scope.value : `project = "${this.options.scope.value}"`;
+      const jql = request.since === undefined ? scope : jiraUpdatedSinceJql(scope, request.since, this.options.changeOverlapMs ?? DEFAULT_JIRA_OVERLAP_MS);
+      const resource = `changes:${createHash('sha256').update(JSON.stringify([request.since ?? null, jql])).digest('hex')}`;
+      const prior = request.pageCursor === undefined ? undefined : this.cursor(resource, request.pageCursor);
+      const checkpoint = prior?.checkpoint ?? this.options.now?.() ?? new Date().toISOString();
+      if (!isTimestamp(checkpoint) || (prior !== undefined && prior.checkpoint === undefined)
+        || (request.since !== undefined && Date.parse(request.since.value) > Date.parse(checkpoint))) throw fail('jira-change-checkpoint', 'Jira change checkpoint is invalid or ahead of the scan clock. Restart with a valid checkpoint.');
+      const discovered = await this.discoverIds(request, resource, jql, checkpoint);
+      if (discovered.state !== 'page') return discovered;
+      return {
+        ...discovered, items: discovered.items.map(item => ({ ...item, kind: 'upsert' as const })),
+        // A candidate only. Core must durably retain all discoveries before saving it.
+        checkpoint: discovered.nextCursor === null && discovered.coverage === 'complete' ? { kind: 'updated-since', value: checkpoint } : null,
+      };
+    } catch (error) { return gap(error); }
   }
 }

@@ -101,13 +101,15 @@ should use `discoverTicketIds` plus `readTicket`, retaining every queued identit
 until its retrieval/processing succeeds. If a detail retrieval fails, `listTickets` stops the continuation with a terminal
 partial page, retaining successful records and failed-ID diagnostics. Restart that
 convenience scan or use the queued API; resuming must never suppress failed detail
-work. A partial response alone is not a persistent failed-work queue. The source
-checkpoint is not committed by this implementation.
+work. A partial response alone is not a persistent failed-work queue. The adapter
+does not commit checkpoints itself. `JiraSyncSource` bridges discovery to the
+bounded sync engine, which durably queues identities before advancing cursors.
 
 Jira search is not a point-in-time snapshot. It may lag recent writes; concurrent
 changes can require another scan. Even a completed accessible listing cannot prove
-deletion or satisfy the later reconciliation ticket. Completion describes page
-traversal, not atomic source consistency or completeness of nested fields.
+deletion. The [reconciliation layer](reconciliation.md) retains missing candidates
+without inventing deletion. Completion describes page traversal, not atomic
+source consistency or completeness of nested fields.
 
 ## Details, comments and explicit gaps
 
@@ -120,11 +122,22 @@ offsets and later access failures retain partial coverage and earlier evidence.
 Offset pagination cannot guarantee a snapshot under simultaneous edits; missing
 comments do not establish deletion. Normalization preserves edit timestamps.
 
-Relationships and incremental change tracking return explicit unsupported gaps;
-these are separate roadmap tickets. The shared `readScopeSnapshot` consumer
-hydrates comments and typed relationships through this adapter, retaining
-explicit partial/inaccessible/unavailable collection states. Inspect nested collection/field states even when top-level listing is
-complete. See [normalization](jira-normalization.md) for rich-text limitations.
+Relationships are retrieved as a bounded snapshot of parent, subtask, issue-link,
+and explicitly configured legacy epic fields. Incremental change discovery uses
+an overlapping `updated-since` search and reports its capability as partial:
+timestamp propagation is not guaranteed for every comment or relationship change.
+`JiraSyncSource` compensates with initial and at-least-daily complete reads when
+sync is invoked, or sooner with explicit reconciliation. See
+[incremental sync](incremental-sync.md) for safe JQL composition, checkpoint rules,
+the relevant-content hash, and current Atlassian coverage evidence.
+
+The shared `readScopeSnapshot` consumer hydrates comments and typed relationships
+through this adapter, retaining explicit partial/inaccessible/unavailable
+collection states. Inspect nested collection/field states even when top-level
+listing is complete. The durable `JiraSyncSource` bridge instead keeps failed
+comment/relationship retrieval retryable rather than publishing a partial
+replacement as current. See [normalization](jira-normalization.md) for rich-text
+limitations.
 
 ## Bounded transport behavior
 
