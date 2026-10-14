@@ -79,6 +79,8 @@ test('exact UTF-8 byte spans survive escaping, Unicode, CRLF and index rebuild',
   const bytes = Buffer.from(files[conceptPath(record.identity)]!, 'utf8');
   assert.equal(bytes.subarray(match.reference.startByte, match.reference.endByte).toString('utf8'), match.text);
   assert.equal(match.text, 'Café 👩🏽‍💻 requires βeta.');
+  const later = retrieveEvidence(index, { text: 'separate' }).matches[0]!;
+  assert.equal(bytes.subarray(later.reference.startByte, later.reference.endByte).toString('utf8'), 'A **separate** paragraph.');
   const resolved = resolveEvidence(indexOf(files), match.reference); assert.equal(resolved.state, 'resolved');
   if (resolved.state === 'resolved') { assert.equal(resolved.passage.text, match.text); assert.deepEqual(resolved.passage.reference, match.reference); }
 });
@@ -206,4 +208,29 @@ net.Socket.prototype.connect = blocked; syncBuiltinESMExports();`);
     const id = JSON.parse(result.stdout).matches[0].reference.passageId as string;
     const exact = cli(['evidence', '--pack', 'pack', '--passage', id, '--json']); assert.equal(exact.status, 0, exact.stderr);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+
+test('many passages share immutable document provenance instead of duplicating large metadata', () => {
+  const record = { ...ticket(), description: available({ format: 'markdown' as const, text: Array.from({ length: 80 }, (_, i) => `Paragraph ${i} has evidence.`).join('\n\n') }), vendorMetadata: { project: { id: '100' }, largeContext: 'x'.repeat(100000) } };
+  const pack = parsePortablePack(render([record])); const index = buildEvidenceIndex(pack); const first = index.passages[0]!; const second = index.passages[1]!;
+  assert.equal(first.sourceEvidence, second.sourceEvidence); assert.equal(first.context, second.context); assert.equal(first.fieldStates, second.fieldStates);
+  assert.ok(Object.isFrozen(first.sourceEvidence)); assert.ok(Object.isFrozen(first.context)); assert.ok(Object.isFrozen(first.context.vendor));
+  assert.ok(index.passages.length > 80);
+  assert.throws(() => { (first.context.vendor as Record<string, unknown>).largeContext = 'mutated'; });
+  assert.equal((second.context.vendor as Record<string, unknown>).largeContext, 'x'.repeat(100000));
+  assert.equal(((pack.concepts[0]!.concept.metadata.x_contextory as Record<string, unknown>).vendor as Record<string, unknown>).largeContext, 'x'.repeat(100000));
+});
+
+
+test('serialized match byte budget bounds repeated metadata and reports truncation explicitly', () => {
+  const record = { ...ticket(), vendorMetadata: { largeContext: 'x'.repeat(50000) } };
+  const index = indexOf(render([record]));
+  const bounded = retrieveEvidence(index, { text: 'imported', maxResultBytes: 1024 });
+  assert.equal(bounded.matches.length, 0); assert.equal(bounded.candidateCount, 1); assert.equal(bounded.truncated, true); assert.equal(bounded.resultByteLimitReached, true);
+  const larger = retrieveEvidence(index, { text: 'imported', maxResultBytes: 1024 * 1024 });
+  assert.equal(larger.matches.length, 1); assert.equal(larger.resultByteLimitReached, false);
+  assert.equal(larger.matchBytes, Buffer.byteLength(JSON.stringify(larger.matches), 'utf8'));
+  assert.throws(() => retrieveEvidence(index, { text: 'x', maxResultBytes: 1023 }));
+  assert.throws(() => retrieveEvidence(index, { text: 'x', maxResultBytes: 32 * 1024 * 1024 + 1 }));
 });

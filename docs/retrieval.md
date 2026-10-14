@@ -125,13 +125,19 @@ not assert remote scope or permission.
 History is excluded unless `--include-history` is supplied.
 
 Limits are explicit: 1–64 lexical terms, at most 2048 query characters, 1–1000
-returned passages (default 20), graph depth 0–3 (default 1), and 1–1000 visited
+returned passages (default 20), compact-JSON match payloads of at most 8 MiB by
+default (`--max-result-bytes`, 1 KiB–32 MiB), graph depth 0–3 (default 1), and 1–1000 visited
 concepts (default 100). The in-memory index accepts at most 100,000 passages,
 64 KiB per passage by default (library maximum 1 MiB); oversized input fails
 rather than silently accepting a partial index. The pack loader independently
 bounds file count, depth, per-file bytes and total bytes and rejects symbolic or
 hard links, path collisions and changing files. Returned truncation flags distinguish
-candidate limits from a fully exhausted result set. This implementation targets
+candidate limits from a fully exhausted result set. `resultByteLimitReached` and
+`matchBytes` expose the compact-JSON match-array budget; an oversized first match
+returns no matches with explicit truncation, never an apparent fully searched
+empty result. The compact provenance/diagnostic envelope is additional. Immutable
+provenance is shared once per document inside the derived index, preventing
+paragraph-count times metadata-size memory amplification. This implementation targets
 bounded local packs, not unlimited enterprise archives.
 
 ## Library

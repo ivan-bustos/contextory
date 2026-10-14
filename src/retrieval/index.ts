@@ -19,7 +19,12 @@ export class RetrievalError extends Error {
 const compare = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0;
 const hash = (value: string): string => createHash('sha256').update(value, 'utf8').digest('hex');
 const object = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-const clone = (value: unknown): unknown => value === undefined ? null : JSON.parse(canonicalJson(value)) as unknown;
+const clone = (value: unknown): unknown => {
+  const result: unknown = value === undefined ? null : JSON.parse(canonicalJson(value));
+  const pending = [result];
+  while (pending.length) { const item = pending.pop(); if (typeof item !== 'object' || item === null) continue; for (const child of Object.values(item)) pending.push(child); Object.freeze(item); }
+  return result;
+};
 const tokens = (value: string): string[] => [...new Set(value.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])];
 function bound(value: number | undefined, fallback: number, max: number, name: string, min = 1): number {
   const result = value ?? fallback;
@@ -86,6 +91,16 @@ export function buildEvidenceIndex(pack: PortablePack, limits: { maxPassages?: n
     const sourceUrls = Array.isArray(evidence.sourceUrls) ? evidence.sourceUrls.flatMap(item => object(item) && typeof item.url === 'string' ? [item.url] : []) : [];
     if (typeof document.concept.metadata.resource === 'string') sourceUrls.push(document.concept.metadata.resource);
     const relations = Array.isArray(extension.relations) ? extension.relations : [];
+    // Metadata is immutable and shared once per archived document, not copied once
+    // per paragraph. Otherwise a bounded file could cause quadratic index memory.
+    const provenance = {
+      identity: Object.freeze({ ...document.identity }), sourceUrls: Object.freeze([...new Set(sourceUrls)].sort(compare)), sourceEvidence: clone(extension.evidence), relationships: clone(extension.relations),
+      sourceVersion: clone(evidence.sourceVersion), sourceContentHash: clone(evidence.contentHash), commentId: typeof extension.source_comment_id === 'string' ? extension.source_comment_id : null,
+      context: Object.freeze({ project: clone(vendor.project), release: clone(vendor.fixVersions ?? vendor.release ?? vendor.releases), vendor: clone(extension.vendor) }),
+      exportVersion: clone(document.concept.metadata.generated), profile: String(extension.profile), coverage: clone(extension.coverage),
+      fieldStates: clone(extension.fields ?? { body_state: extension.body_state ?? 'unknown' }),
+    };
+
     if (document.membership === 'current') for (const relation of relations) {
       if (!object(relation) || (relation.resolution !== undefined && relation.resolution !== 'local')) continue;
       let target: string | undefined;
@@ -113,22 +128,22 @@ export function buildEvidenceIndex(pack: PortablePack, limits: { maxPassages?: n
       previousEnd = endRange; const sectionBytes = bodyBytes.subarray(startRange, endRange); const sectionBody = sectionBytes.toString('utf8');
       if (!Buffer.from(sectionBody, 'utf8').equals(sectionBytes)) throw new RetrievalError('invalid-sections', 'A passage section does not follow valid UTF-8 byte boundaries.');
       const tree = parser.parse(sectionBody) as Node;
+      let previousOffset = 0; let consumedBytes = 0;
       for (const node of tree.children ?? []) {
         const start = node.position?.start.offset; const end = node.position?.end.offset;
         if (start === undefined || end === undefined || end <= start) continue;
         const content = sectionBody.slice(start, end);
         if (Buffer.byteLength(content) > maxPassageBytes) throw new RetrievalError('passage-capacity', 'An evidence passage exceeds the selected byte bound; no partial index was accepted.');
         if (passages.length >= maxPassages) throw new RetrievalError('passage-capacity', 'The evidence pack exceeds the selected passage count; no partial index was accepted.');
-        const startByte = bodyOffset + startRange + Buffer.byteLength(sectionBody.slice(0, start));
-        const endByte = startByte + Buffer.byteLength(content); const passageDigest = hash(content);
+        if (start < previousOffset) throw new RetrievalError('invalid-sections', 'Parsed source passages overlap unexpectedly.');
+        consumedBytes += Buffer.byteLength(sectionBody.slice(previousOffset, start));
+        const startByte = bodyOffset + startRange + consumedBytes;
+        const contentBytes = Buffer.byteLength(content); const endByte = startByte + contentBytes; const passageDigest = hash(content);
+        consumedBytes += contentBytes; previousOffset = end;
         const passageId = hash(canonicalJson([document.path, document.digest, startByte, endByte, passageDigest]));
         const activeDigest = declared.get(document.path);
         passages.push({ reference: { schemaVersion: 1, documentPath: document.path, documentDigest: document.digest, passageId, passageDigest, startByte, endByte }, text: content, section, sectionBoundaries: explicit ? 'explicit-export-spans' : 'unknown',
-          identity: { ...document.identity }, sourceUrls: [...new Set(sourceUrls)].sort(compare), sourceEvidence: clone(extension.evidence), relationships: clone(extension.relations),
-          sourceVersion: clone(evidence.sourceVersion), sourceContentHash: clone(evidence.contentHash), commentId: typeof extension.source_comment_id === 'string' ? extension.source_comment_id : null,
-          context: { project: clone(vendor.project), release: clone(vendor.fixVersions ?? vendor.release ?? vendor.releases), vendor: clone(extension.vendor) },
-          exportVersion: clone(document.concept.metadata.generated), profile: String(extension.profile), coverage: clone(extension.coverage),
-          fieldStates: clone(extension.fields ?? { body_state: extension.body_state ?? 'unknown' }), membership: document.membership,
+          ...provenance, membership: document.membership,
           localFreshness: document.membership === 'current' ? 'current-snapshot' : activeDigest !== undefined ? 'stale-version' : 'historical-scope-unknown',
           remoteFreshness: 'unknown', remoteScope: 'unknown', permissions: 'unknown', verification: 'not-assessed' });
       }
@@ -147,6 +162,7 @@ export interface RetrievalQuery {
   readonly limit?: number;
   readonly maxDepth?: number;
   readonly maxVisited?: number;
+  readonly maxResultBytes?: number;
 }
 export interface RetrievalResult {
   readonly snapshotId: string;
@@ -154,6 +170,8 @@ export interface RetrievalResult {
   readonly candidateCount: number;
   readonly truncated: boolean;
   readonly graphTruncated: boolean;
+  readonly resultByteLimitReached: boolean;
+  readonly matchBytes: number;
   readonly diagnostics: readonly { readonly code: string; readonly path?: string; readonly message: string }[];
   readonly scope: 'declared-local-pack-only';
   readonly remoteFreshness: 'unknown';
@@ -164,6 +182,7 @@ export interface RetrievalResult {
 /** Lexical terms plus bounded, undirected navigation of preserved source edges. No inference or network. */
 export function retrieveEvidence(index: EvidenceIndex, query: RetrievalQuery): RetrievalResult {
   const limit = bound(query.limit, 20, 1000, 'limit'); const maxDepth = bound(query.maxDepth, 1, 3, 'maxDepth', 0); const maxVisited = bound(query.maxVisited, 100, 1000, 'maxVisited');
+  const maxResultBytes = bound(query.maxResultBytes, 8 * 1024 * 1024, 32 * 1024 * 1024, 'maxResultBytes', 1024);
   if (query.text !== undefined && (typeof query.text !== 'string' || query.text.length > 2048)) throw new RetrievalError('invalid-query', 'Search text must be at most 2048 characters.');
   const terms = tokens(query.text ?? '');
   if (terms.length > 64 || (terms.length === 0 && query.from === undefined)) throw new RetrievalError('invalid-query', 'Supply 1–64 lexical terms, an immutable source identity, or both.');
@@ -199,7 +218,13 @@ export function retrieveEvidence(index: EvidenceIndex, query: RetrievalQuery): R
     matches.push({ ...passage, score, matchedTerms, graphDistance: distance ?? null });
   }
   matches.sort((a, b) => b.score - a.score || compare(a.reference.passageId, b.reference.passageId));
-  return { snapshotId: index.snapshotId, matches: matches.slice(0, limit), candidateCount: matches.length, truncated: matches.length > limit, graphTruncated, diagnostics,
+  const selected: RetrievalResult['matches'][number][] = []; let matchBytes = 2; let resultByteLimitReached = false;
+  for (const match of matches.slice(0, limit)) {
+    const size = Buffer.byteLength(JSON.stringify(match), 'utf8') + (selected.length ? 1 : 0);
+    if (matchBytes + size > maxResultBytes) { resultByteLimitReached = true; break; }
+    selected.push(match); matchBytes += size;
+  }
+  return { snapshotId: index.snapshotId, matches: selected, candidateCount: matches.length, truncated: matches.length > selected.length, graphTruncated, resultByteLimitReached, matchBytes, diagnostics,
     scope: 'declared-local-pack-only', remoteFreshness: 'unknown', remoteScope: 'unknown', permissions: 'unknown', interpretation: 'retrieval-only-not-verification' };
 }
 /** Exact identity lookup, never a redirect to newer content. Malformed or missing citations remain explicit. */
