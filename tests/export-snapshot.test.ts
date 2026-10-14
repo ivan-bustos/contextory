@@ -20,7 +20,7 @@ test('normalized snapshot export coordinates durable discovery, output and succe
   const options = workspace();
   try {
     const result = exportNormalizedSnapshot(fixture(), options);
-    assert.equal(result.status, 'written'); assert.equal(result.ticketCount, 2); assert.equal(result.fileCount, 7);
+    assert.equal(result.status, 'written'); assert.equal(result.ticketCount, 2); assert.equal(result.fileCount, 11);
     const store = RunStateStore.open(options);
     try { for (const record of store.snapshot().records) { assert.equal(record.status, 'current'); assert.equal(record.processing, 'ready'); assert.equal(record.lastSuccessful?.exportedAt, options.exportedAt); assert.ok(record.lastSuccessful?.outputPath.startsWith(`${options.config.output.generated}/concepts/`)); } } finally { store.close(); }
     assert.equal(parseConcept(readFileSync(join(options.root, options.config.output.generated, conceptPath(fixture()[0]!.identity)), 'utf8')).metadata.type, 'Ticket');

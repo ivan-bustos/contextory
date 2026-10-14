@@ -1,11 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { validateBundle } from '../dist/export/okf.js';
 const npmCli = process.env.npm_execpath;
 if (!npmCli) throw new Error('Run this check through npm run pack:check');
-const temporary = mkdtempSync(join(tmpdir(), 'contextory-pack-'));
+const temporary = realpathSync(mkdtempSync(join(tmpdir(), 'contextory-pack-')));
 function run(args, cwd = process.cwd(), expectedStatus = 0) {
   const result = spawnSync(process.execPath, [npmCli, ...args], { cwd, encoding: 'utf8' });
   if (result.error) throw result.error;
@@ -46,5 +46,10 @@ try {
   collect(join(workspace, 'knowledge/generated'));
   const validation = validateBundle(bundle, { profile: true });
   if (!validation.valid || validation.diagnostics.length) throw new Error('Packed CLI produced a bundle that failed pinned profile/link validation');
-  console.log(`Verified local npx-compatible tarball: ${files.length} allowlisted files; help/version and clean init, bounded sync, resume, status/export passed.`);
+  const retrieved = JSON.parse(run([...common, 'retrieve', '--pack', 'knowledge/generated', '--query', 'source', '--json'], workspace));
+  if (!retrieved.matches.length || retrieved.remoteFreshness !== 'unknown') throw new Error('Packed local retrieval did not return honest versioned evidence');
+  const reference = retrieved.matches[0].reference;
+  const exact = JSON.parse(run([...common, 'evidence', '--pack', 'knowledge/generated', '--passage', reference.passageId, '--json'], workspace));
+  if (exact.state !== 'resolved' || exact.passage.reference.documentDigest !== reference.documentDigest) throw new Error('Packed evidence did not resolve the exact archived version');
+  console.log(`Verified local npx-compatible tarball: ${files.length} allowlisted files; help/version and clean init, bounded sync, resume, status/export and exact local retrieval/evidence passed.`);
 } finally { rmSync(temporary, { recursive: true, force: true }); }

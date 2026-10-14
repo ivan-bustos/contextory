@@ -4,11 +4,13 @@ import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { FixtureSyncSource, formatProgress, readSyncStatus, requestPause, runSync } from '../sync/index.js';
 import { StateError } from '../state/index.js';
+import { PackError } from '../retrieval/archive.js';
+import { buildEvidenceIndex, loadPortablePack, retrieveEvidence, resolveEvidence, RetrievalError } from '../retrieval/index.js';
 import { ReconciliationError } from '../reconciliation/index.js';
 import { ConfigError, createConfig, DEFAULT_CONFIG_FILE, initialize, inspectConfig, loadConfig } from '../config/index.js';
 
 const version = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
-const HELP = `Contextory ${version}\n\nPortable, source-linked requirements knowledge.\n\nUsage: contextory [--help | --version]\n       contextory init --connector NAME --output PATH [options]\n       contextory config <validate | inspect> [--config PATH]\n       contextory config inspect [--config PATH] [--show-values]\n       contextory <sync | resume> [--config PATH] [limits] [--json]\n       contextory <status | pause> [--config PATH] [--json]\n\nInitialization:\n  --connector NAME       jira-cloud or storyboard-fixture\n  --instance ID          Stable source instance (Jira cloud ID)\n  --site-url URL         Jira HTTPS site origin\n  --project VALUE        Project scope (mutually exclusive with --jql)\n  --jql VALUE            Exact JQL; no filters or ordering are added\n  --output PATH          Relative knowledge directory, beside the config\n  --use-default-output   Explicitly choose knowledge/contextory\n  --output-mode MODE     code-repository (default) or knowledge-repository\n  --config PATH          Config file (default: contextory.config.json)\n  --credential-reference ref:NAME  External reference label only, never a secret\n  --acceptance-criteria-field ID   Exact source field ID; optional\n  --batch-size N         1..100 (default: 50)\n  --repetitions N        1..10000 (default: 1)\n  --max-tickets N        1..10000000 (default: 1000)\n  --max-duration-seconds N  1..604800 (default: 300)\n\nOptions:\n  -h, --help     Show help\n  -v, --version  Show version\n\nAll commands are noninteractive. init creates local config/layout only.\ninspect redacts source values/paths by default; --show-values reveals those\nfor local review. Credential references are always redacted.\nJira uses the approved OAuth 2.0 (3LO) method. Real app/login setup is pending.\nNo live retrieval or login is wired into this CLI; configuration commands never\nresolve references, read credentials, open a browser, or access the network.\nSync/resume run the built-in synthetic fixture without network access.\nLimits can override config for one invocation. --max-attempts 1..100 (default3),\n--retry-delay-seconds 0..86400 (default30), --retry-failed, --reconcile, and\n--recover-locks are optional. --recover-last-good explicitly restores the prior\ncheckpoint when corrupt. status is read-only; pause requests a durable safe stop.\nExit codes: 0 complete/status/pause, 3 incomplete, 2 configuration/setup/safety error.\nJira sync requires an injected authenticated library source; live CLI setup is gated.\n`;
+const HELP = `Contextory ${version}\n\nPortable, source-linked requirements knowledge.\n\nUsage: contextory [--help | --version]\n       contextory init --connector NAME --output PATH [options]\n       contextory config <validate | inspect> [--config PATH]\n       contextory config inspect [--config PATH] [--show-values]\n       contextory <sync | resume> [--config PATH] [limits] [--json]\n       contextory <status | pause> [--config PATH] [--json]\n       contextory retrieve --pack PATH --query TEXT [--limit N] [--include-history] [--json]\n       contextory evidence --pack PATH --passage SHA256 [--json]\n\nInitialization:\n  --connector NAME       jira-cloud or storyboard-fixture\n  --instance ID          Stable source instance (Jira cloud ID)\n  --site-url URL         Jira HTTPS site origin\n  --project VALUE        Project scope (mutually exclusive with --jql)\n  --jql VALUE            Exact JQL; no filters or ordering are added\n  --output PATH          Relative knowledge directory, beside the config\n  --use-default-output   Explicitly choose knowledge/contextory\n  --output-mode MODE     code-repository (default) or knowledge-repository\n  --config PATH          Config file (default: contextory.config.json)\n  --credential-reference ref:NAME  External reference label only, never a secret\n  --acceptance-criteria-field ID   Exact source field ID; optional\n  --batch-size N         1..100 (default: 50)\n  --repetitions N        1..10000 (default: 1)\n  --max-tickets N        1..10000000 (default: 1000)\n  --max-duration-seconds N  1..604800 (default: 300)\n\nOptions:\n  -h, --help     Show help\n  -v, --version  Show version\n\nAll commands are noninteractive. init creates local config/layout only.\ninspect redacts source values/paths by default; --show-values reveals those\nfor local review. Credential references are always redacted.\nJira uses the approved OAuth 2.0 (3LO) method. Real app/login setup is pending.\nNo live retrieval or login is wired into this CLI; configuration commands never\nresolve references, read credentials, open a browser, or access the network.\nSync/resume run the built-in synthetic fixture without network access.\nLimits can override config for one invocation. --max-attempts 1..100 (default3),\n--retry-delay-seconds 0..86400 (default30), --retry-failed, --reconcile, and\n--recover-locks are optional. --recover-last-good explicitly restores the prior\ncheckpoint when corrupt. status is read-only; pause requests a durable safe stop.\nExit codes: 0 complete/status/pause, 3 incomplete, 2 configuration/setup/safety error.\nJira sync requires an injected authenticated library source; live CLI setup is gated.\nretrieve/evidence read a portable pack only; no config, credentials, private cache or network.\nRetrieval supports --connector, --instance, --project filters; --from-connector,\n--from-instance and --from-id together select a relationship seed. --max-depth 0..3\nand --max-visited 1..1000 bound graph traversal. Results never verify source claims.\n`;
 const INIT_FLAGS = ['--connector', '--instance', '--site-url', '--project', '--jql', '--output', '--output-mode', '--config', '--credential-reference', '--acceptance-criteria-field', '--batch-size', '--repetitions', '--max-tickets', '--max-duration-seconds'];
 function unsupported(): never { throw new ConfigError('Unsupported command or arguments. Run contextory --help.'); }
 function flags(args: string[], allowed: readonly string[], booleans: readonly string[] = []): Map<string, string> {
@@ -33,6 +35,40 @@ export async function run(args: string[], cwd = process.cwd()): Promise<{ code: 
   if (args.length === 0 || (args.length === 1 && ['--help', '-h'].includes(args[0]!))) return { code: 0, stdout: HELP, stderr: '' };
   if (args.length === 1 && ['--version', '-v'].includes(args[0]!)) return { code: 0, stdout: `${version}\n`, stderr: '' };
   try {
+    if (args[0] === 'retrieve' || args[0] === 'evidence') {
+      const search = args[0] === 'retrieve';
+      const values = flags(args.slice(1), ['--pack', ...(search ? ['--query', '--limit', '--connector', '--instance', '--project', '--from-connector', '--from-instance', '--from-id', '--max-depth', '--max-visited'] : ['--passage'])], ['--json', ...(search ? ['--include-history'] : [])]);
+      if (!values.get('--pack')) throw new ConfigError('Choose the explicit portable knowledge directory with --pack PATH.');
+      const pack = loadPortablePack(resolve(cwd, values.get('--pack')!));
+      const index = buildEvidenceIndex(pack);
+      if (!search) {
+        const id = values.get('--passage');
+        if (id === undefined || !/^[0-9a-f]{64}$/u.test(id)) throw new ConfigError('Choose the exact passage SHA256 returned by retrieve.');
+        const found = index.passages.find(item => item.reference.passageId === id);
+        const result = found ? resolveEvidence(index, found.reference) : { state: 'missing', reason: 'The exact archived passage/version is absent or invalid. Current text was not substituted.' };
+        return { code: result.state === 'resolved' ? 0 : 3, stdout: `${JSON.stringify(result, null, 2)}\n`, stderr: '' };
+      }
+      const seed = ['--from-connector', '--from-instance', '--from-id'];
+      if (seed.some(flag => values.has(flag)) && !seed.every(flag => values.has(flag))) throw new ConfigError('A relationship seed requires --from-connector, --from-instance and --from-id together.');
+      const query = {
+        ...(values.has('--query') ? { text: values.get('--query')! } : {}),
+        ...(values.has('--from-id') ? { from: { connector: values.get('--from-connector')!, instance: values.get('--from-instance')!, immutableId: values.get('--from-id')! } } : {}),
+        ...(values.has('--connector') ? { connector: values.get('--connector')! } : {}),
+        ...(values.has('--instance') ? { instance: values.get('--instance')! } : {}),
+        ...(values.has('--project') ? { projectId: values.get('--project')! } : {}),
+        ...(values.has('--limit') ? { limit: optionalNumber(values, '--limit')! } : {}),
+        ...(values.has('--max-depth') ? { maxDepth: optionalNumber(values, '--max-depth')! } : {}),
+        ...(values.has('--max-visited') ? { maxVisited: optionalNumber(values, '--max-visited')! } : {}),
+        includeHistory: values.has('--include-history'),
+      };
+      const result = retrieveEvidence(index, query);
+      const stdout = values.has('--json') ? `${JSON.stringify(result, null, 2)}\n` :
+        [`${result.matches.length} of ${result.candidateCount} local evidence passages. Remote freshness and permissions: unknown. Retrieval does not verify claims.`,
+          ...result.matches.map(item => `\n${item.identity.connector}/${item.identity.instance}/${item.identity.immutableId} (${item.localFreshness})\nPassage ${item.reference.passageId}\n${item.text}`),
+          ...result.diagnostics.map(item => `Evidence gap: ${item.code}`),
+          ...(result.truncated || result.graphTruncated ? ['Results or relationship traversal reached the selected bound.'] : [])].join('\n') + '\n';
+      return { code: result.diagnostics.length ? 3 : 0, stdout, stderr: '' };
+    }
     if (['sync', 'resume', 'status', 'pause'].includes(args[0] ?? '')) {
       const active = args[0] === 'sync' || args[0] === 'resume';
       const numericFlags = ['--batch-size', '--repetitions', '--max-tickets', '--max-duration-seconds', '--max-attempts', '--retry-delay-seconds'];
@@ -84,7 +120,7 @@ export async function run(args: string[], cwd = process.cwd()): Promise<{ code: 
     const result = initialize(config, values.get('--config') ?? DEFAULT_CONFIG_FILE, cwd);
     return { code: 0, stdout: `${result.state === 'created' ? 'Initialized local configuration and separate generated, human notes, and private runtime directories.' : 'Configuration already matches; existing files were preserved.'}\nNo source data was retrieved. ${config.source.connector === 'jira-cloud' ? 'Jira OAuth 2.0 (3LO) is selected; real authentication setup remains pending. Any external reference was stored only as an unverified label.' : 'The selected fixture is synthetic and requires no credentials.'}\n`, stderr: '' };
   } catch (cause) {
-    return { code: 2, stdout: '', stderr: `${cause instanceof ConfigError || cause instanceof StateError || cause instanceof ReconciliationError ? cause.message : 'Unable to complete the command safely. No input values were displayed.'}\n` };
+    return { code: 2, stdout: '', stderr: `${cause instanceof ConfigError || cause instanceof StateError || cause instanceof ReconciliationError || cause instanceof RetrievalError || cause instanceof PackError ? cause.message : 'Unable to complete the command safely. No input values were displayed.'}\n` };
   }
 }
 function isEntrypoint(): boolean {

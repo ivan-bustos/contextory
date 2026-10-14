@@ -126,3 +126,18 @@ Run `npm ci --ignore-scripts && npm run check` from a clean checkout.
 Fixtures are fabricated, not private Jira exports. A synthetic second source is
 not an implemented real adapter. This profile is implementation guidance under
 #3; it does not close downstream exporter or review tickets.
+
+## Additive portable evidence extension
+
+Normalized exports additionally carry `x_contextory.passage_sections`: ordered
+`section`, `startByte`, `endByte` records for exporter-created source sections.
+Offsets are exact UTF-8 bytes within the parsed Markdown body, end-exclusive;
+source headings remain inside their original field's span. Unknown profile
+consumers may ignore this producer extension. Its absence does not make a generic
+OKF concept invalid.
+
+`contextory-pack.json` and `evidence/sha256-<digest>.json` are portable supporting
+files, not extra Markdown concepts or changes to upstream OKF. They retain current
+inventory plus exact versioned concept bytes for the [retrieval contract](retrieval.md).
+An archive record is validated at its original concept path; relative historical
+links do not imply that every former neighbor remains available.

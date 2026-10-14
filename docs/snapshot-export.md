@@ -6,8 +6,9 @@ bundle. `exportNormalizedSnapshot(tickets, options)` in `src/export/snapshot.ts`
 connects that producer to durable discovery, recoverable output and successful
 checkpoints. Neither API performs network requests or configures authentication.
 
-This is a reusable export implementation, not the bounded `sync` CLI, incremental
-retrieval or reconciliation planned in #14–#16. Real Jira OAuth app registration,
+This reusable export implementation also supports the [bounded sync](sync.md),
+[incremental retrieval](incremental-sync.md) and [reconciliation](reconciliation.md)
+layers implemented in #14–#16. Real Jira OAuth app registration,
 service/CLI setup and consent remain separate setup work. A complete live export
 release is still gated by #17.
 
@@ -83,7 +84,8 @@ Source evidence includes its immutable subject, source version, canonical conten
 hash and URLs. The observation timestamp is deliberately omitted from managed
 concepts to avoid churn; the normalized caller input still retains it. Ticket
 checkpoint hashes cover its rendered concept and all retrieved comment concepts.
-This export does not implement a historical snapshot archive or reassessment.
+The portable evidence archive described below preserves exact exported versions;
+human decision reassessment remains later work.
 
 Obvious credential-bearing metadata, private keys, authorization material and
 credential URLs are rejected without echoing source values. This is a defensive
@@ -91,13 +93,33 @@ boundary, not an assurance that arbitrary prose contains no confidential data.
 Export only source scope that the user has authorized for the selected local
 repository. Human notes remain in the separate configured notes directory.
 
+## Portable evidence archive
+
+Every normalized render adds `contextory-pack.json` and content-addressed JSON
+records in `evidence/`. The manifest lists the current Markdown inventory and
+exact UTF-8 SHA-256 hashes. Each archive record preserves validated concept bytes,
+its immutable identity path and a digest distinct from the source evidence hash.
+Archive records participate in the same recoverable output transaction and remain
+when current concepts change or disappear. The disposable local retrieval index
+rebuilds from these portable records, never from private cache state.
+
+`x_contextory.passage_sections` records exporter-owned UTF-8 byte ranges relative
+to the concept body. It preserves exact source-field boundaries even when imported
+Markdown contains headings resembling exporter navigation. The archive preserves
+exported Markdown, not a claim of byte-identical raw source JSON/ADF. Current
+membership is local snapshot membership; remote freshness, scope and permission
+remain unknown. See [local retrieval and evidence](retrieval.md) for citations,
+limits, portability, historical retention and legacy-pack boundaries.
+
 ## No absence-based deletion
 
 The writer applies managed-file upserts and retains previously managed files
 omitted by a newer snapshot. Omission might mean partial retrieval, a changed
 scope or loss of access. It is never treated as proof of deletion. Current indexes
 represent the supplied snapshot; retained older concepts may no longer be linked
-from those indexes. Explicit reconciliation/status policy belongs to #16.
+from those indexes. The [reconciliation/status policy](reconciliation.md) requires authoritative
+complete source scans before reporting conservative missing candidates. Portable
+retrieval does not infer that private policy state from omitted files.
 
 ## Verification
 

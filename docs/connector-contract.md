@@ -70,9 +70,13 @@ configuration requirements.
 | `listRelationships` | Independently paged explicit relationships |
 | `discoverChanges` | Changes plus a checkpoint, or an explicit capability/access gap |
 
-Authentication method selection is adapter-specific and not settled for Jira.
-Credential references name externally managed material; tokens, passwords and
-headers are not contract payloads. The fixture needs no authentication and refuses
+Authentication method selection is adapter-specific. Jira uses the approved
+OAuth 2.0 (3LO) boundary described in [ADR 0002](decisions/0002-jira-authentication-proposal.md)
+and [OAuth setup](jira-oauth.md). Its grant/session components and source-bound
+transport are tested with simulated credentials; real app/service setup, CLI
+login wiring, consent and live verification remain separate gates. Credential
+references name externally managed material; tokens, passwords and headers are
+not contract payloads. The fixture needs no authentication and refuses
 credential-reference requests. There is no network, credential, filesystem, or
 write API in the fixture.
 
@@ -141,20 +145,29 @@ identify content; they do not establish authenticity or human verification.
 ## Fixture and conformance checks
 
 `src/connectors/fixture.ts` is a deliberately non-Jira synthetic storyboard source.
-The reusable `connectorConformance` suite in `tests/connector.test.ts` runs against
-both full capability and unsupported-capability configurations. Adapter-specific
-tests add missing fields, known-empty fields, renamed keys, identical keys in
-different source instances, unknown relationships, per-family pagination, partial
-and inaccessible retrieval, invalid cursors, unsupported change cursors, source
-versions/hashes, immutable comment subjects, metadata retention and cancellation.
-Future synthetic adapters can register the same contract expectations and extend
-them for their supported change modes; passing fixture checks alone does not
-prove a live adapter's authentication, rate limits or completeness.
+The reusable `connectorConformance` suite in `tests/connector-conformance.ts` is
+registered in `tests/adapter-conformance.test.ts` for Storyboard, Jira on an
+in-memory transport, and Storyboard with unsupported optional capabilities.
+Provider-specific expectations live in `tests/adapter-conformance-fixtures.ts`:
+authentication, scope IDs, ticket counts and change modes are not hardcoded in
+the shared assertions. The same core reader and exporter validate all adapters.
+
+The shared suite covers authentication/capability declarations, independent
+pagination, immutable ticket/comment identities, unknown relationships,
+source-linked export, deterministic bytes, supported and unsupported change
+modes, partial/gap versus known-empty results, foreign cursors and cancellation.
+`tests/connector.test.ts` retains model and consumer edge cases. Provider-specific
+tests add normalization, source binding, transport bounds, retries, redaction,
+moving listings and durable checkpoint behavior. Passing fixture checks alone
+does not prove live authentication, rate limits or source completeness.
+See the [adapter development guide](adapter-development.md) for clean setup,
+fixture registration, the `Connector`/`SyncSource` distinction and compatibility
+requirements.
 
 Run all checks with `npm run check`, or compile and run only contract tests with:
 
 ```sh
 npm run typecheck
-npx tsc
-node --test dist-tests/tests/connector.test.js
+npm exec -- tsc
+node --test dist-tests/tests/connector.test.js dist-tests/tests/adapter-conformance.test.js
 ```
