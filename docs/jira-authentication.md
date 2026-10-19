@@ -55,6 +55,12 @@ starts after initial authentication checks.
 
 ## Read scopes and acceptance boundary
 
+The supported path uses a **scoped Jira API token** and an explicit cloud ID.
+Unscoped tokens and direct site-URL Basic authentication are not supported by
+this integration; it never falls back to sending credentials to the site origin.
+Tokens are opaque, so Contextory cannot determine scope/type from their bytes.
+The gateway and individual Jira endpoints enforce the supplied token's access.
+
 Atlassian's token setup page links to the Jira scope reference. Its REST endpoint
 contracts list the granular reads below (checked 19 October 2026 against the
 [official OpenAPI](https://dac-static.atlassian.com/cloud/jira/platform/swagger-v3.v3.json)).
