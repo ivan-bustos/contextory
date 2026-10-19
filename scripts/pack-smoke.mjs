@@ -1,13 +1,14 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { validateBundle } from '../dist/export/okf.js';
 const npmCli = process.env.npm_execpath;
 if (!npmCli) throw new Error('Run this check through npm run pack:check');
 const temporary = realpathSync(mkdtempSync(join(tmpdir(), 'contextory-pack-')));
-function run(args, cwd = process.cwd(), expectedStatus = 0) {
-  const result = spawnSync(process.execPath, [npmCli, ...args], { cwd, encoding: 'utf8' });
+function run(args, cwd = process.cwd(), expectedStatus = 0, environment = process.env) {
+  const result = spawnSync(process.execPath, [npmCli, ...args], { cwd, encoding: 'utf8', env: environment });
   if (result.error) throw result.error;
   if (result.status !== expectedStatus) throw new Error(`${args.join(' ')}\n${result.stderr}\n${result.stdout}`);
   return result.stdout;
@@ -51,5 +52,53 @@ try {
   const reference = retrieved.matches[0].reference;
   const exact = JSON.parse(run([...common, 'evidence', '--pack', 'knowledge/generated', '--passage', reference.passageId, '--json'], workspace));
   if (exact.state !== 'resolved' || exact.passage.reference.documentDigest !== reference.documentDigest) throw new Error('Packed evidence did not resolve the exact archived version');
-  console.log(`Verified local npx-compatible tarball: ${files.length} allowlisted files; help/version and clean init, bounded sync, resume, status/export and exact local retrieval/evidence passed.`);
+  if (files.some(path => /oauth-(?:grant|session)/.test(path))) throw new Error('Obsolete OAuth runtime is packaged');
+  const jira = join(temporary, 'jira-workspace'); mkdirSync(jira);
+  const env = { ...process.env, CTY_PACK_EMAIL: 'packed-user@example.invalid', CTY_PACK_API_TOKEN: 'packed-token-sentinel', CTY_PACK_FAILURE: '',
+    NODE_OPTIONS: `--import=${pathToFileURL(resolve('scripts/jira-pack-fixture.mjs')).href}` };
+  const jiraRun = (args, expectedStatus = 0, environment = env) => run([...common, ...args], jira, expectedStatus, environment);
+  jiraRun(['init', '--connector', 'jira-cloud', '--instance', 'packed-cloud', '--site-url', 'https://packed-fixture.atlassian.net', '--project', 'DEMO', '--output', 'knowledge', '--credential-reference', 'env:CTY_PACK', '--batch-size', '1']);
+  writeFileSync(join(jira, 'knowledge/notes/human.md'), 'Keep this human note.\n');
+  const boundedJira = JSON.parse(jiraRun(['sync', '--json'], 3));
+  if (boundedJira.status !== 'incomplete' || boundedJira.counts.current !== 1) throw new Error(`Packed Jira sync did not retain bounded progress: ${JSON.stringify(boundedJira)}`);
+  const completeJira = JSON.parse(jiraRun(['resume', '--repetitions', '10', '--json']));
+  if (completeJira.status !== 'complete' || completeJira.counts.current !== 2) throw new Error('Packed Jira resume failed');
+  const jiraConcepts = join(jira, 'knowledge/generated/concepts');
+  const before = Object.fromEntries(readdirSync(jiraConcepts).map(path => [path, readFileSync(join(jiraConcepts, path), 'utf8')]));
+  const repeatedJira = JSON.parse(jiraRun(['sync', '--repetitions', '10', '--json']));
+  if (repeatedJira.status !== 'complete' || repeatedJira.counts.current !== 2) throw new Error('Packed repeated Jira sync failed');
+  if (JSON.stringify(before) !== JSON.stringify(Object.fromEntries(readdirSync(jiraConcepts).map(path => [path, readFileSync(join(jiraConcepts, path), 'utf8')])))) throw new Error('Repeated Jira sync changed stable concepts');
+  if (readFileSync(join(jira, 'knowledge/notes/human.md'), 'utf8') !== 'Keep this human note.\n') throw new Error('Packed Jira sync modified human notes');
+  const secrets = ['packed-token-sentinel', 'packed-user@example.invalid', Buffer.from('packed-user@example.invalid:packed-token-sentinel').toString('base64')];
+  const containsSecret = text => secrets.some(secret => text.includes(secret));
+  const scan = directory => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) scan(path);
+      else if (containsSecret(readFileSync(path, 'utf8'))) throw new Error('Credentials persisted by packed Jira CLI');
+    }
+  };
+  scan(jira);
+  for (const [extra, expected] of [
+    [{ CTY_PACK_API_TOKEN: '' }, /credentials are missing/],
+    [{ CTY_PACK_FAILURE: '401' }, /jira-authentication/],
+    [{ CTY_PACK_FAILURE: '403' }, /jira-permission/],
+  ]) {
+    const failure = spawnSync(process.execPath, [npmCli, ...common, 'sync', '--json'], { cwd: jira, encoding: 'utf8', env: { ...env, ...extra } });
+    if (failure.status !== 2 || !expected.test(failure.stderr)) throw new Error('Packed Jira failure was not reported safely');
+    if (containsSecret(failure.stdout + failure.stderr) || (failure.stdout + failure.stderr).includes('opaque remote body')) throw new Error('Packed Jira failure exposed credentials or remote error body');
+  }
+  scan(jira);
+
+  const jiraBundle = {}; const collectJira = (directory, prefix = '') => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const name = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) collectJira(join(directory, entry.name), name);
+      else if (name.endsWith('.md') && name !== 'README.md') jiraBundle[name] = readFileSync(join(directory, entry.name), 'utf8');
+    }
+  };
+  collectJira(join(jira, 'knowledge/generated'));
+  const jiraValidation = validateBundle(jiraBundle, { profile: true });
+  if (!jiraValidation.valid || jiraValidation.diagnostics.length) throw new Error('Packed Jira export failed bundle validation');
+  console.log(`Verified local npx-compatible tarball: ${files.length} allowlisted files; help/version and clean init, bounded sync, resume, status/export exact local retrieval/evidence and mocked Jira full/repeat/resume passed.`);
 } finally { rmSync(temporary, { recursive: true, force: true }); }

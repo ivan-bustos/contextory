@@ -2,12 +2,11 @@
 
 Tracks [#8](https://github.com/ivan-bustos/contextory/issues/8) and the paginated
 retrieval portion of [#9](https://github.com/ivan-bustos/contextory/issues/9).
-These are fixture-tested adapter components, not a usable live Jira sync command.
-The owner approved OAuth 2.0 (3LO) for [#7](https://github.com/ivan-bustos/contextory/issues/7)
-on 8 October 2026. Reusable grant/session and source-bound transport components
-are implemented and tested with simulated credentials. No real app has been
-registered or connected; deployment setup and CLI login remain pending. The CLI
-does not instantiate a live Jira transport or read/resolve credentials.
+The local Jira CLI wires these components into bounded sync/resume using local
+email + scoped API-token credentials. Deterministic tests exercise simulated
+credentials and transport responses; live account acceptance remains open in
+[#17](https://github.com/ivan-bustos/contextory/issues/17). See
+[authentication setup](jira-authentication.md).
 
 ## Construction and source scope
 
@@ -20,55 +19,33 @@ source links; the stable cloud ID supplies source identity. `scopeId` is
 shows the configured selection without verifying live access.
 
 The injected transport remains a testing/integration boundary. An arbitrary
-callback does not authenticate a user. Without the configured OAuth session
+callback does not authenticate a user. Without the configured API-token session
 boundary, `authenticate()` reports authentication as unsupported; fixture
 retrieval can still exercise the adapter algorithms without implying live access.
 
-## Source-bound OAuth reads
+## Source-bound API-token reads
 
-`src/connectors/jira/oauth-session.ts` exports `JiraOAuthSession` and
-`createAuthenticatedJiraConnector(config, dependencies)`. The factory accepts a
-validated Jira config with an OAuth external reference; pending setup fails
-before any external call. Its dependencies must explicitly supply
-`resolveCredential(reference, signal)` and `fetch`. There is no ambient credential
-lookup or default live transport.
+`src/connectors/jira/token-session.ts` provides the authenticated connector
+factory for validated Jira `api-token` external-reference configuration. Pending
+setup fails closed. The CLI resolves the reference from the process environment;
+embedding callers supply an explicit credential resolver and fetch dependency.
+Credential objects and authorization headers must never be logged or serialized.
 
-The session receives the explicit `instance`, `siteUrl`, `credentialReference`,
-resolver and fetch implementation, with optional timeout/response-size limits.
-Its `authenticate()` verifies source access and its bound `transport` is the
-connector's request boundary. The resolver returns the opaque `OAuthCredential`
-access-token object from the grant module or `undefined` when unavailable. The
-host owns private session storage and the meaning of reference labels. Do not
-log, serialize, or persist grant/session objects as ordinary configuration.
+Before sending credentials, an unauthenticated lookup at the configured tenant's
+`/_edge/tenant_info` must match the configured cloud ID. Authenticated
+`/rest/api/3/serverInfo` at `https://api.atlassian.com/ex/jira/{cloudId}` then
+confirms the configured site origin; `/myself` independently verifies an
+authenticated account. Source reads remain bound to that gateway
+and cloud ID, with an explicit read-route allowlist. Redirects and source-provided
+request destinations are rejected; responses, timeouts and cancellation are bounded.
+Source URLs are evidence links, not credential-bearing request destinations.
 
-The implemented OAuth integration uses an external credential-reference resolver,
-not an environment-variable or config-file secret lookup. A `ref:NAME` label
-selects an externally managed access-token session; merely supplying the label
-is not authentication. The configured cloud ID and HTTPS site origin must match
-the session's accessible Jira resource, including the required `read:jira-work`
-scope, before authenticated source reads proceed. Multiple accessible sites do
-not authorize silently selecting a different source.
-
-Authenticated requests use the fixed Atlassian API gateway and the selected
-cloud ID. The transport restricts routes to the implemented read operations,
-rejects redirects, bounds response bodies, and never follows URLs from Jira
-records. Source URLs remain evidence links, not credential-bearing destinations.
-Diagnostics are redacted; external resolver exceptions and response bodies must
-not expose access tokens, application secrets, authorization codes, or labels.
-Local expiry metadata can stop an expired session before a network call; a 401
-still cannot establish whether the cause was expiry, revocation, or another
-invalid credential. Missing, denied, expired, or source-mismatched authorization
-never becomes a successful empty listing.
-
-The authorization-code flow belongs in a trusted confidential service because
-Atlassian's documented token exchange requires a client secret. Do not invoke
-that flow with a real app secret in a distributed CLI, package, config, command
-argument, generated knowledge, or runtime state. The library boundary does not
-itself deploy a service or implement a secure session store. The only requested
-scope is the classic `read:jira-work`; the implementation does not request
-`offline_access`, persist refresh tokens, or refresh expired tokens. Obtain a
-fresh grant when needed. See [ADR 0002](decisions/0002-jira-authentication-proposal.md)
-for remaining real-app and deployment prerequisites.
+Credentials are user-managed email + scoped API-token values. No OAuth grant,
+Contextory server, token refresh or implicit fallback exists. Missing credentials,
+401/403 responses and source mismatches produce redacted failures, never empty
+successful listings. A 401 cannot distinguish expired, revoked or otherwise
+invalid credentials. Rotate the environment-supplied token and rerun; see
+[authentication](jira-authentication.md) and [ADR 0002](decisions/0002-jira-authentication-proposal.md).
 
 ## Discovery, durable queues and checkpoint limitations
 
@@ -153,23 +130,20 @@ HTTP 400 gives a scope/configuration diagnostic; 401 means missing/invalid/expir
 authentication (these cannot be distinguished reliably from status alone); 403 is
 denied access; 404 remains missing-or-inaccessible, never proven deletion. Remote
 response bodies, headers, JQL errors and thrown transport exception text are not
-copied into diagnostics. The OAuth session layer reports token expiry from trusted
-local metadata without claiming every 401 proves expiry.
+copied into diagnostics. A remote 401 is not proof of expiry specifically.
 
 ## Verification and references
 
 Synthetic tests cover multi/empty/moving pages, resumable checkpoints, invalid
 cursors, blocked projects, malformed JQL, per-ticket denial, independent comment
 pagination, source identity, rate limits, Retry-After budgets, transient failures,
-timeouts and cancellation. OAuth mock tests cover source binding, access checks,
-redaction and authenticated source reads; grant tests use simulated app secrets
-and authorization responses. No test contacts Jira or requires real credentials.
-These tests do not prove that an actual Atlassian registration or deployment can
-complete a live authorization flow.
+timeouts and cancellation. API-token mock tests cover source binding, access
+checks, redaction and authenticated source reads. No deterministic test contacts
+Jira or requires real credentials. These tests do not prove live-account access.
 
 Current Atlassian references inspected 8 October 2026:
 
-- [OAuth 2.0 (3LO) exchange, scopes and gateway routing](https://developer.atlassian.com/cloud/jira/platform/oauth-2-3lo-apps/)
+- [API-token authentication and current references](jira-authentication.md)
 - [Enhanced search and consistency](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-search/)
 - [Accessible comment pagination](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-comments/)
 - [Rate limiting](https://developer.atlassian.com/cloud/jira/platform/rate-limiting/)

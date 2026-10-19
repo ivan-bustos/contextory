@@ -50,7 +50,7 @@ function page<T>(items: readonly T[], nextCursor: string | null, diagnostics: Di
 }
 const moving = () => diagnostic('jira-changing-results', 'Jira results changed or repeated during pagination. The scan is partial; restart before reconciliation.');
 
-/** Fixture-tested Jira adapter. Raw injected transports require explicit authentication; use the OAuth factory for authenticated source reads. */
+/** Fixture-tested Jira adapter. Raw injected transports require explicit authentication; use the API token factory for authenticated source reads. */
 export class JiraConnector implements Connector {
   readonly id = 'jira-cloud';
   readonly instance: string;
@@ -85,7 +85,7 @@ export class JiraConnector implements Connector {
   async authenticate(request?: { readonly credentialReference?: string; readonly signal?: AbortSignal }): Promise<Authentication> {
     cancelled(request?.signal);
     if (this.options.authentication) return this.options.authentication(request);
-    return { state: 'unsupported', diagnostic: diagnostic('jira-auth-not-configured', 'No OAuth session was configured. An injected fixture transport alone is not proof of authentication.') };
+    return { state: 'unsupported', diagnostic: diagnostic('jira-auth-not-configured', 'No API token session was configured. An injected fixture transport alone is not proof of authentication.') };
   }
   async discoverScopes(request: PageRequest = {}): Promise<Page<SourceScope>> {
     cancelled(request.signal);

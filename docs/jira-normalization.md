@@ -25,7 +25,7 @@ Required normalization options:
   mutable hostname. This pure boundary cannot verify that the caller supplied the
   correct cloudId.
 - `siteUrl`: a credential-free HTTPS site origin, optionally ending in `/`, with
-  no path, query, or fragment. It is independent of an OAuth gateway's API URL.
+  no path, query, or fragment. It is independent of the authenticated gateway's API URL.
 - `observedAt`: an ISO datetime with explicit `Z` or colon-separated offset.
 - `acceptanceCriteriaField`, optional: an explicit `customfield_<digits>` ID.
 

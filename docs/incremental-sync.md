@@ -1,8 +1,8 @@
 # Incremental Jira discovery and relevant-content decisions
 
 `JiraConnector.discoverChanges` provides fixture-tested `updated-since` discovery.
-`JiraSyncSource` connects it to the bounded sync engine. These are reusable APIs;
-they do not add live Jira login, app registration, or deployment to the CLI.
+`JiraSyncSource` connects it to the bounded sync engine, including the local Jira
+CLI path described in [authentication](jira-authentication.md).
 No live Jira tenant or credentials were used to verify this implementation.
 
 ## Discovery and durable checkpoints

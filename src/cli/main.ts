@@ -7,10 +7,14 @@ import { StateError } from '../state/index.js';
 import { PackError } from '../retrieval/archive.js';
 import { buildEvidenceIndex, loadPortablePack, retrieveEvidence, resolveEvidence, RetrievalError } from '../retrieval/index.js';
 import { ReconciliationError } from '../reconciliation/index.js';
-import { ConfigError, createConfig, DEFAULT_CONFIG_FILE, initialize, inspectConfig, loadConfig } from '../config/index.js';
+import { ConfigError, createConfig, DEFAULT_CONFIG_FILE, initialize, inspectConfig, loadConfig, setCredentialReference, validateConfig } from '../config/index.js';
+
+import { createAuthenticatedJiraConnector } from '../connectors/jira/token-session.js';
+import { JiraApiTokenCredential } from '../connectors/jira/token-credential.js';
+import { JiraSyncSource } from '../connectors/jira/sync-source.js';
 
 const version = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
-const HELP = `Contextory ${version}\n\nPortable, source-linked requirements knowledge.\n\nUsage: contextory [--help | --version]\n       contextory init --connector NAME --output PATH [options]\n       contextory config <validate | inspect> [--config PATH]\n       contextory config inspect [--config PATH] [--show-values]\n       contextory <sync | resume> [--config PATH] [limits] [--json]\n       contextory <status | pause> [--config PATH] [--json]\n       contextory retrieve --pack PATH --query TEXT [--limit N] [--include-history] [--json]\n       contextory evidence --pack PATH --passage SHA256 [--json]\n\nInitialization:\n  --connector NAME       jira-cloud or storyboard-fixture\n  --instance ID          Stable source instance (Jira cloud ID)\n  --site-url URL         Jira HTTPS site origin\n  --project VALUE        Project scope (mutually exclusive with --jql)\n  --jql VALUE            Exact JQL; no filters or ordering are added\n  --output PATH          Relative knowledge directory, beside the config\n  --use-default-output   Explicitly choose knowledge/contextory\n  --output-mode MODE     code-repository (default) or knowledge-repository\n  --config PATH          Config file (default: contextory.config.json)\n  --credential-reference ref:NAME  External reference label only, never a secret\n  --acceptance-criteria-field ID   Exact source field ID; optional\n  --batch-size N         1..100 (default: 50)\n  --repetitions N        1..10000 (default: 1)\n  --max-tickets N        1..10000000 (default: 1000)\n  --max-duration-seconds N  1..604800 (default: 300)\n\nOptions:\n  -h, --help     Show help\n  -v, --version  Show version\n\nAll commands are noninteractive. init creates local config/layout only.\ninspect redacts source values/paths by default; --show-values reveals those\nfor local review. Credential references are always redacted.\nJira uses the approved OAuth 2.0 (3LO) method. Real app/login setup is pending.\nNo live retrieval or login is wired into this CLI; configuration commands never\nresolve references, read credentials, open a browser, or access the network.\nSync/resume run the built-in synthetic fixture without network access.\nLimits can override config for one invocation. --max-attempts 1..100 (default3),\n--retry-delay-seconds 0..86400 (default30), --retry-failed, --reconcile, and\n--recover-locks are optional. --recover-last-good explicitly restores the prior\ncheckpoint when corrupt. status is read-only; pause requests a durable safe stop.\nExit codes: 0 complete/status/pause, 3 incomplete, 2 configuration/setup/safety error.\nJira sync requires an injected authenticated library source; live CLI setup is gated.\nretrieve/evidence read a portable pack only; no config, credentials, private cache or network.\nRetrieval supports --connector, --instance, --project filters; --from-connector,\n--from-instance and --from-id together select a relationship seed. --max-depth 0..3\nand --max-visited 1..1000 bound graph traversal. --max-result-bytes bounds returned\nmatch payloads (default 8388608, range 1024..33554432). Results never verify claims.\n`;
+const HELP = `Contextory ${version}\n\nPortable, source-linked requirements knowledge.\n\nUsage: contextory [--help | --version]\n       contextory init --connector NAME --output PATH [options]\n       contextory config <validate | inspect> [--config PATH]\n       contextory config set-credential-reference --credential-reference env:NAME [--config PATH]\n       contextory config inspect [--config PATH] [--show-values]\n       contextory <sync | resume> [--config PATH] [limits] [--json]\n       contextory <status | pause> [--config PATH] [--json]\n       contextory retrieve --pack PATH --query TEXT [--limit N] [--include-history] [--json]\n       contextory evidence --pack PATH --passage SHA256 [--json]\n\nInitialization:\n  --connector NAME       jira-cloud or storyboard-fixture\n  --instance ID          Stable source instance (Jira cloud ID)\n  --site-url URL         Jira HTTPS site origin\n  --project VALUE        Project scope (mutually exclusive with --jql)\n  --jql VALUE            Exact JQL; no filters or ordering are added\n  --output PATH          Relative knowledge directory, beside the config\n  --use-default-output   Explicitly choose knowledge/contextory\n  --output-mode MODE     code-repository (default) or knowledge-repository\n  --config PATH          Config file (default: contextory.config.json)\n  --credential-reference env:NAME  Select NAME_EMAIL and NAME_API_TOKEN environment variables\n  --acceptance-criteria-field ID   Exact source field ID; optional\n  --batch-size N         1..100 (default: 50)\n  --repetitions N        1..10000 (default: 1)\n  --max-tickets N        1..10000000 (default: 1000)\n  --max-duration-seconds N  1..604800 (default: 300)\n\nOptions:\n  -h, --help     Show help\n  -v, --version  Show version\n\nAll commands are noninteractive. init creates local config/layout only.\ninspect redacts source values/paths by default; --show-values reveals those\nfor local review. Credential references are always redacted.\nJira sync/resume use your email and scoped API token directly with Atlassian.\nInject NAME_EMAIL and NAME_API_TOKEN via your environment/password manager.\nNever put credentials in arguments or shared config. No credentials are persisted.\nAuthentication checks have separate 10-second per-request timeouts; sync duration\nlimits start after those checks.\nConfiguration, status/pause and offline retrieval commands never resolve credentials\nor access Jira. Fixture sync/resume remain network-free.\nLimits can override config for one invocation. --max-attempts 1..100 (default3),\n--retry-delay-seconds 0..86400 (default30), --retry-failed, --reconcile, and\n--recover-locks are optional. --recover-last-good explicitly restores the prior\ncheckpoint when corrupt. status is read-only; pause requests a durable safe stop.\nExit codes: 0 complete/status/pause, 3 incomplete, 2 configuration/setup/safety error.\nretrieve/evidence read a portable pack only; no config, credentials, private cache or network.\nRetrieval supports --connector, --instance, --project filters; --from-connector,\n--from-instance and --from-id together select a relationship seed. --max-depth 0..3\nand --max-visited 1..1000 bound graph traversal. --max-result-bytes bounds returned\nmatch payloads (default 8388608, range 1024..33554432). Results never verify claims.\n`;
 const INIT_FLAGS = ['--connector', '--instance', '--site-url', '--project', '--jql', '--output', '--output-mode', '--config', '--credential-reference', '--acceptance-criteria-field', '--batch-size', '--repetitions', '--max-tickets', '--max-duration-seconds'];
 function unsupported(): never { throw new ConfigError('Unsupported command or arguments. Run contextory --help.'); }
 function flags(args: string[], allowed: readonly string[], booleans: readonly string[] = []): Map<string, string> {
@@ -31,7 +35,11 @@ function optionalNumber(values: Map<string, string>, flag: string): number | und
   if (!/^[0-9]+$/u.test(text) || !Number.isSafeInteger(Number(text))) throw new ConfigError('Numeric limits require positive decimal integers.');
   return Number(text);
 }
-export async function run(args: string[], cwd = process.cwd()): Promise<{ code: number; stdout: string; stderr: string }> {
+export interface CliDependencies {
+  readonly environment?: Readonly<Record<string, string | undefined>>;
+  readonly fetch?: typeof fetch;
+}
+export async function run(args: string[], cwd = process.cwd(), dependencies: CliDependencies = {}): Promise<{ code: number; stdout: string; stderr: string }> {
   if (args.length === 0 || (args.length === 1 && ['--help', '-h'].includes(args[0]!))) return { code: 0, stdout: HELP, stderr: '' };
   if (args.length === 1 && ['--version', '-v'].includes(args[0]!)) return { code: 0, stdout: `${version}\n`, stderr: '' };
   try {
@@ -81,21 +89,46 @@ export async function run(args: string[], cwd = process.cwd()): Promise<{ code: 
         const result = args[0] === 'status' ? readSyncStatus({ root, config }) : requestPause({ root, config });
         return { code: 0, stdout: formatProgress(result, values.has('--json')), stderr: '' };
       }
-      if (config.source.connector !== 'storyboard-fixture') throw new ConfigError('Live Jira sync is setup-gated. Use the authenticated JiraSyncSource library API after approved OAuth app/login setup; this CLI does not resolve credentials or access Jira.');
       const limits: Record<string, number> = {};
       for (const [flag, name] of [['--batch-size', 'batchSize'], ['--repetitions', 'repetitions'], ['--max-tickets', 'maxTickets'], ['--max-duration-seconds', 'maxDurationSeconds']] as const) {
         const number = numeric(flag); if (number !== undefined) limits[name] = number;
       }
+      // Validate all runtime options before resolving any credentials or accessing Jira.
+      validateConfig({ ...config, limits: { ...config.limits, ...limits } });
+      const maxAttempts = numeric('--max-attempts'); const delaySeconds = numeric('--retry-delay-seconds');
+      if (maxAttempts !== undefined && (maxAttempts < 1 || maxAttempts > 100) || delaySeconds !== undefined && delaySeconds > 86400) throw new ConfigError('Retry limits require 1..100 attempts and 0..86400 delay seconds.');
       const controller = new AbortController(); const stop = (): void => controller.abort();
       process.on('SIGINT', stop); process.on('SIGTERM', stop);
       try {
-        const maxAttempts = numeric('--max-attempts'); const delaySeconds = numeric('--retry-delay-seconds');
-        const result = await runSync({ root, config, source: new FixtureSyncSource(config), mode: args[0] as 'sync' | 'resume', limits,
+        let source;
+        if (config.source.connector === 'storyboard-fixture') source = new FixtureSyncSource(config);
+        else {
+          if (config.authentication.state !== 'external-reference') throw new ConfigError('Jira API-token setup is pending. Run contextory config set-credential-reference --credential-reference env:NAME, then inject NAME_EMAIL and NAME_API_TOKEN using your environment or password manager.');
+          const reference = config.authentication.credentialReference;
+          const name = reference.slice(4);
+          const environment = dependencies.environment ?? process.env;
+          const email = environment[`${name}_EMAIL`]; const apiToken = environment[`${name}_API_TOKEN`];
+          if (!email || !apiToken) throw new ConfigError('Jira credentials are missing. Inject both NAME_EMAIL and NAME_API_TOKEN for the configured env:NAME reference using your environment or password manager; never pass credentials as command arguments.');
+          let credential: JiraApiTokenCredential;
+          try { credential = new JiraApiTokenCredential({ email, apiToken }); }
+          catch { throw new ConfigError('Jira credentials are invalid. Check the injected email and scoped API token; no credential values were displayed.'); }
+          const connector = createAuthenticatedJiraConnector(config, { resolveCredential: async requested => requested === reference ? credential : undefined, fetch: dependencies.fetch ?? globalThis.fetch });
+          const authentication = await connector.authenticate({ signal: controller.signal });
+          if (authentication.state !== 'authenticated') throw new ConfigError(`Jira authentication failed (${authentication.diagnostic.code}): ${authentication.diagnostic.message}`);
+          source = new JiraSyncSource(connector);
+        }
+        const result = await runSync({ root, config, source, mode: args[0] as 'sync' | 'resume', limits,
           retry: { ...(maxAttempts === undefined ? {} : { maxAttempts }), ...(delaySeconds === undefined ? {} : { delaySeconds }) },
           recoverLocks: values.has('--recover-locks'), retryFailed: values.has('--retry-failed'), reconcile: values.has('--reconcile'),
           ...(values.has('--recover-last-good') ? { recovery: 'last-good' as const } : {}), signal: controller.signal });
         return { code: result.status === 'complete' ? 0 : 3, stdout: formatProgress(result, values.has('--json')), stderr: '' };
       } finally { process.off('SIGINT', stop); process.off('SIGTERM', stop); }
+    }
+    if (args[0] === 'config' && args[1] === 'set-credential-reference') {
+      const values = flags(args.slice(2), ['--config', '--credential-reference']);
+      if (!values.has('--credential-reference')) throw new ConfigError('Choose --credential-reference env:NAME. Supply credentials only through NAME_EMAIL and NAME_API_TOKEN in the environment.');
+      setCredentialReference(values.get('--credential-reference')!, values.get('--config') ?? DEFAULT_CONFIG_FILE, cwd);
+      return { code: 0, stdout: 'Updated the Jira API-token environment reference. Source, output, notes and sync state were preserved. Credentials and live access were not checked.\n', stderr: '' };
     }
     if (args[0] === 'config' && ['validate', 'inspect'].includes(args[1] ?? '')) {
       const values = flags(args.slice(2), ['--config'], args[1] === 'inspect' ? ['--show-values'] : []);
@@ -119,7 +152,7 @@ export async function run(args: string[], cwd = process.cwd()): Promise<{ code: 
       ...numeric('maxTickets', '--max-tickets'), ...numeric('maxDurationSeconds', '--max-duration-seconds'),
     });
     const result = initialize(config, values.get('--config') ?? DEFAULT_CONFIG_FILE, cwd);
-    return { code: 0, stdout: `${result.state === 'created' ? 'Initialized local configuration and separate generated, human notes, and private runtime directories.' : 'Configuration already matches; existing files were preserved.'}\nNo source data was retrieved. ${config.source.connector === 'jira-cloud' ? 'Jira OAuth 2.0 (3LO) is selected; real authentication setup remains pending. Any external reference was stored only as an unverified label.' : 'The selected fixture is synthetic and requires no credentials.'}\n`, stderr: '' };
+    return { code: 0, stdout: `${result.state === 'created' ? 'Initialized local configuration and separate generated, human notes, and private runtime directories.' : 'Configuration already matches; existing files were preserved.'}\nNo source data was retrieved. ${config.source.connector === 'jira-cloud' ? 'Jira API-token authentication is selected. Inject email and scoped API token through the configured environment reference before sync; credentials and live access were not checked.' : 'The selected fixture is synthetic and requires no credentials.'}\n`, stderr: '' };
   } catch (cause) {
     return { code: 2, stdout: '', stderr: `${cause instanceof ConfigError || cause instanceof StateError || cause instanceof ReconciliationError || cause instanceof RetrievalError || cause instanceof PackError ? cause.message : 'Unable to complete the command safely. No input values were displayed.'}\n` };
   }

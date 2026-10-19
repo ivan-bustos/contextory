@@ -1,4 +1,4 @@
-import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import type { Stats } from 'node:fs';
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { ConfigError, pathsOverlap, validateConfig, validateRelativePath } from './schema.js';
@@ -145,6 +145,47 @@ export function initialize(input: ContextoryConfig, configPath = DEFAULT_CONFIG_
         const held = fstatSync(lock); const current = lstatSync(lockPath!);
         if (!current.isSymbolicLink() && held.ino === current.ino && held.dev === current.dev) unlinkSync(lockPath!);
       } catch { /* Never remove an uncertain or replaced lock; a later init will fail closed. */ } finally { closeSync(lock); }
+    }
+  }
+}
+
+/** Replace only authentication, under the initialization lock, with no secret resolution. */
+export function setCredentialReference(reference: string, configPath = DEFAULT_CONFIG_FILE, cwd = process.cwd()): ContextoryConfig {
+  let lock: number | undefined; let temporary: string | undefined; let temporaryInfo: Stats | undefined; let lockPath: string | undefined;
+  try {
+    const location = configLocation(configPath, cwd);
+    lockPath = join(location.root, '.contextory-init.lock');
+    try { lock = openSync(lockPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600); }
+    catch { error('Configuration is locked. Check for another initializer or configuration update before retrying.'); }
+    const existing = loadConfig(configPath, cwd);
+    if (existing.source.connector !== 'jira-cloud') error('Credential references apply only to Jira configurations.');
+    const config = validateConfig({ ...existing, authentication: { method: 'api-token', state: 'external-reference', credentialReference: reference } });
+    const original = readFileSync(location.path, 'utf8');
+    if (JSON.stringify(validateConfig(JSON.parse(original))) !== JSON.stringify(existing)) error('Configuration changed during the update; retry after reviewing it.');
+    const before = lstatSync(location.path);
+    const candidate = join(location.root, `.contextory-config-${process.pid}-${Date.now()}.tmp`);
+    const fd = openSync(candidate, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
+    temporary = candidate; temporaryInfo = fstatSync(fd);
+    try { writeFileSync(fd, `${JSON.stringify(config, null, 2)}\n`, 'utf8'); fsyncSync(fd); } finally { closeSync(fd); }
+    assertSafePath(location.path, 'file');
+    const current = lstatSync(location.path);
+    if (before.ino !== current.ino || before.dev !== current.dev || readFileSync(location.path, 'utf8') !== original) error('Configuration changed during the update; retry after reviewing it.');
+    const staged = lstatSync(temporary);
+    if (staged.isSymbolicLink() || staged.ino !== temporaryInfo.ino || staged.dev !== temporaryInfo.dev) error('Configuration update staging changed unexpectedly; no configuration was replaced.');
+    renameSync(temporary, location.path); temporary = undefined;
+    return config;
+  } catch (cause) {
+    if (cause instanceof ConfigError) throw cause;
+    throw new ConfigError('Unable to update the credential reference safely. Review configuration and local permissions before retrying.');
+  } finally {
+    if (temporary !== undefined && temporaryInfo !== undefined) {
+      try { const current = lstatSync(temporary); if (!current.isSymbolicLink() && current.ino === temporaryInfo.ino && current.dev === temporaryInfo.dev) unlinkSync(temporary); } catch { /* Preserve uncertain paths. */ }
+    }
+    if (lock !== undefined) {
+      try {
+        const held = fstatSync(lock); const current = lstatSync(lockPath!);
+        if (!current.isSymbolicLink() && held.ino === current.ino && held.dev === current.dev) unlinkSync(lockPath!);
+      } catch { /* Never remove an uncertain lock. */ } finally { closeSync(lock); }
     }
   }
 }

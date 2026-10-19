@@ -1,10 +1,10 @@
 # First export and release verification
 
-This is a reproducible **local preview**, not a published package or a production
-Jira login flow. The fixture CLI runs without Jira, AI, credentials or a network.
-Jira retrieval/OAuth components are available to an embedding application;
-registered app/service setup, real consent and a live Jira smoke test remain
-release gates. Do not paste credentials into configuration or CLI arguments.
+This is a reproducible **local preview**, not a published package or verified
+production release. The fixture CLI runs without Jira, AI, credentials or a
+network. The Jira CLI uses locally supplied email + scoped API tokens with no
+Contextory server. Real-account acceptance and a live Jira export/resume test
+remain release gates. Do not paste credentials into config or CLI arguments.
 
 ## Requirements and installation
 
@@ -105,13 +105,19 @@ Incremental search safely combines its time window with the scope predicate;
 unsupported ambiguous JQL is rejected rather than broadened silently. See
 [incremental sync](incremental-sync.md) for overlap and coverage limits.
 
-Jira's OAuth 2.0 (3LO) method was approved for simulated-credential implementation.
-An embedding application must supply the approved external credential-reference
-resolver and source-bound authenticated transport. The distributed CLI has no
-login/callback/confidential secret and fails closed for a live Jira sync. A
-`ref:NAME` label is not proof of sign-in. Never store a client secret or access
-or refresh token in configuration, portable output or Git. See
-[OAuth setup boundaries](jira-oauth.md).
+Set up local credentials as described in [Jira authentication](jira-authentication.md).
+Supply `CONTEXTORY_JIRA_EMAIL` and `CONTEXTORY_JIRA_API_TOKEN` through your password
+manager or protected process environment, then save only their reference:
+
+```sh
+contextory config set-credential-reference --credential-reference env:CONTEXTORY_JIRA
+contextory sync --batch-size 1 --max-tickets 1 --json
+contextory resume --repetitions 5 --max-tickets 50 --json
+```
+
+A reference alone does not prove access. Legacy OAuth or methodless credentials
+require this explicit new setup; do not delete output, notes or runtime state.
+Never store email/token values in arguments, configuration, logs, output or Git.
 
 Acceptance criteria use an explicit custom-field ID. Missing, unconfigured,
 inaccessible and known-empty fields remain distinguishable. Attachments are
@@ -148,8 +154,8 @@ immutable identity and path.
   local lock using the explicit recovery option.
 - Corrupt checkpoint/cache: preserve private files for diagnosis. A safe failure
   is preferable to silently discarding completed work.
-- Jira setup error: follow the integration boundary above; adding a credential
-  label alone does not configure a real login flow.
+- Jira setup error: check environment injection, token validity, scopes and source
+  binding using the authentication guide; a reference alone is not authentication.
 - Large scope: narrow source selection and use finite page/item/time bounds.
   JSON state and whole-bundle rendering suit initial local workloads, not an
   unbounded daemon or unlimited enterprise inventory.
@@ -158,8 +164,8 @@ immutable identity and path.
 
 - [ ] Review the [Phase 1 acceptance evidence](phase-one-evidence.md).
 - [ ] Pass `npm run check` on the exact release candidate on all supported OSes.
-- [ ] Register the Jira OAuth app and approve the exact hosting/login design.
-- [ ] Obtain real consent through that design; keep credentials outside the CLI.
+- [ ] Verify local scoped-token setup and account policy with separate authorization.
+- [ ] Confirm site/cloud binding and permitted reads without exposing credentials.
 - [ ] Run the opt-in test-project scenario below and record site/version/times.
 - [ ] Resolve or explicitly accept all known coverage and resource limitations.
 - [ ] Review generated/config/package content for source secrets and access.
@@ -167,8 +173,8 @@ immutable identity and path.
 
 ### Opt-in Jira test-project scenario (not run by deterministic CI)
 
-Use a separately authorized synthetic Jira project and authenticated embedding
-application. Record initial issue IDs and exported paths. Export with a one-item
+Use a separately authorized synthetic Jira project and the locally authenticated
+CLI. Record initial issue IDs and exported paths. Export with a one-item
 batch, interrupt once during retrieval and once during output, then resume.
 Confirm no completed work, links or notes were lost. Rerun unchanged and compare
 concept bytes/mtimes. Independently change description, acceptance criteria,
@@ -180,5 +186,5 @@ commit credentials or actual private issue content. Do not perform this scenario
 against a real project without the separate access/write authorization it needs.
 
 This checklist intentionally remains open until those live setup and evidence
-gates are satisfied. A passing fixture preview is not evidence of a deployed
-OAuth service, production Jira access, or a published first release.
+gates are satisfied. A passing fixture/mock preview is not evidence of live Jira
+acceptance or a published first release. #17 stays open and #18 remains separate.

@@ -106,5 +106,6 @@ tickets; this decision record does not claim those implementations are complete.
 
 On 8 October 2026 the owner approved OAuth 2.0 (3LO) and simulated-credential
 implementation/tests. [ADR 0002](0002-jira-authentication-proposal.md) records that
-decision and its implementation/setup boundaries; earlier pending-auth wording
-above is the historical status of this foundation decision.
+historical decision and its replacement on 19 October 2026 with local email +
+scoped API-token authentication, without a Contextory server. Earlier pending-auth
+wording above is the historical status of this foundation decision.

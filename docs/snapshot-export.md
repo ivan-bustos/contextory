@@ -8,9 +8,8 @@ checkpoints. Neither API performs network requests or configures authentication.
 
 This reusable export implementation also supports the [bounded sync](sync.md),
 [incremental retrieval](incremental-sync.md) and [reconciliation](reconciliation.md)
-layers implemented in #14–#16. Real Jira OAuth app registration,
-service/CLI setup and consent remain separate setup work. A complete live export
-release is still gated by #17.
+layers implemented in #14–#16. The Jira CLI uses local API-token setup; a complete
+live export release remains gated by #17 account acceptance.
 
 ## Call contract
 

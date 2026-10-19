@@ -30,9 +30,9 @@ test('CLI honors config-relative root from unrelated cwd and rejects unsafe opti
   }
 }));
 
-test('Jira CLI remains setup-gated without attempting to resolve credential references', () => directory(root => {
-  assert.equal(cli(root, ['init', '--connector', 'jira-cloud', '--instance', 'private-id', '--site-url', 'https://example.atlassian.net', '--project', 'PRIVATE', '--output', 'knowledge', '--credential-reference', 'ref:private-profile']).status, 0);
-  const result = cli(root, ['sync', '--json']); assert.equal(result.status, 2); assert.match(result.stderr, /setup-gated/); assert.doesNotMatch(result.stderr, /private-id|private-profile|PRIVATE/);
+test('Jira CLI reports missing injected credentials without exposing configuration', () => directory(root => {
+  assert.equal(cli(root, ['init', '--connector', 'jira-cloud', '--instance', 'private-id', '--site-url', 'https://example.atlassian.net', '--project', 'PRIVATE', '--output', 'knowledge', '--credential-reference', 'env:PRIVATE_PROFILE']).status, 0);
+  const result = cli(root, ['sync', '--json']); assert.equal(result.status, 2); assert.match(result.stderr, /credentials are missing/); assert.doesNotMatch(result.stderr, /private-id|private-profile|PRIVATE/);
   const status = cli(root, ['status', '--json']); assert.equal(status.status, 0); assert.equal(JSON.parse(status.stdout).status, 'incomplete');
 }));
 

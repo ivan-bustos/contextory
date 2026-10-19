@@ -70,15 +70,14 @@ configuration requirements.
 | `listRelationships` | Independently paged explicit relationships |
 | `discoverChanges` | Changes plus a checkpoint, or an explicit capability/access gap |
 
-Authentication method selection is adapter-specific. Jira uses the approved
-OAuth 2.0 (3LO) boundary described in [ADR 0002](decisions/0002-jira-authentication-proposal.md)
-and [OAuth setup](jira-oauth.md). Its grant/session components and source-bound
-transport are tested with simulated credentials; real app/service setup, CLI
-login wiring, consent and live verification remain separate gates. Credential
-references name externally managed material; tokens, passwords and headers are
-not contract payloads. The fixture needs no authentication and refuses
-credential-reference requests. There is no network, credential, filesystem, or
-write API in the fixture.
+Authentication method selection is adapter-specific. Jira uses local email +
+scoped API tokens under [ADR 0002](decisions/0002-jira-authentication-proposal.md)
+and [local setup](jira-authentication.md). The source-bound transport and CLI
+are tested with simulated credentials; live account acceptance remains open.
+Credential references name externally supplied material; email/token values,
+passwords and headers are not contract payloads. The fixture needs no
+authentication and refuses credential-reference requests. There is no network,
+credential, filesystem, or write API in the fixture.
 
 Source API details, offsets, rate-limit handling, retries, scope restrictions and
 permission diagnostics belong in the adapter. An adapter returns operational
