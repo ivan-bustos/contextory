@@ -23,7 +23,7 @@ function readTree(root: string, relative = ''): Record<string, string> {
 test('normalized exports match committed goldens and pass the pinned profile and link completeness gate', () => {
   const actual = renderNormalizedBundle(fixture(), exportOptions);
   assert.deepEqual(validateBundle(actual.files, { profile: true }), { valid: true, diagnostics: [] });
-  assert.deepEqual(actual.files, readTree('fixtures/export/bundle'));
+  assert.deepEqual(Object.fromEntries(Object.entries(actual.files).filter(([path]) => path.endsWith('.md'))), readTree('fixtures/export/bundle'));
   assert.equal(actual.tickets.length, 2);
   const first = parseConcept(actual.files[conceptPath(fixture()[0]!.identity)]!);
   assert.equal(first.metadata.verified, undefined);
@@ -54,7 +54,7 @@ test('moving a bundle preserves ordinary relative Markdown navigation including 
     renameSync(first, moved);
     const reloaded = readTree(moved);
     assert.deepEqual(validateBundle(reloaded, { profile: true }), { valid: true, diagnostics: [] });
-    for (const [path, content] of Object.entries(reloaded)) for (const link of markdownLinks(content)) {
+    for (const [path, content] of Object.entries(reloaded).filter(([path]) => path.endsWith('.md'))) for (const link of markdownLinks(content)) {
       if (/^[a-z][a-z0-9+.-]*:/i.test(link) || link.startsWith('#')) continue;
       assert.ok(!link.startsWith('/'), 'generated links must work in ordinary Markdown viewers');
       assert.ok(Object.hasOwn(reloaded, posix.normalize(posix.join(posix.dirname(path), link))));

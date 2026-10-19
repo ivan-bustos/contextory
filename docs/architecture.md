@@ -45,6 +45,14 @@ conservative missing candidates. Absence never silently deletes a concept.
 See [incremental detection](incremental-sync.md), [reconciliation](reconciliation.md)
 and the [first live-release gates](first-export.md).
 
+The `src/retrieval` layer loads a bounded portable archive, validates exact bytes
+and declared membership, rebuilds a derived passage/relationship index, and offers
+deterministic lexical retrieval plus exact version lookup. New normalized exports
+include a content-addressed historical archive in the recoverable output transaction.
+Neither retrieval nor evidence lookup reads private state, contacts Jira/AI, or
+asserts remote freshness/permissions. See [retrieval](retrieval.md). Shared source
+adapter development and conformance are documented in the [adapter guide](adapter-development.md).
+
 The local package name/command is provisional `contextory`, version 0.0.0, private.
 Registry availability and future publication are separate decisions. `npm exec
 --package <local-tarball> -- contextory --help` is the supported packaging smoke

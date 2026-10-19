@@ -19,46 +19,6 @@ const items = <T>(result: Collection<T>): readonly T[] => {
 };
 const firstTicket = async (connector: Connector = make()): Promise<NormalizedTicket> => items(await readScopeSnapshot(connector, 'demo', { pageSize: 1 }))[0]!;
 
-/** Register this same suite for each synthetic adapter/configuration. No Jira types. */
-function connectorConformance(name: string, create: () => Connector): void {
-  test(`${name}: authentication, scope discovery, independent paging and stable identities conform`, async () => {
-    const connector = create();
-    assert.deepEqual(await connector.authenticate(), { state: 'authenticated', mode: 'not-required' });
-    const scopes = await collectPages(request => connector.discoverScopes(request), { pageSize: 1 });
-    assert.equal(scopes.state, 'complete');
-    assert.equal(items(scopes)[0]!.id, 'demo');
-    const result = await readScopeSnapshot(connector, 'demo', { pageSize: 1 });
-    assert.equal(result.state, 'complete');
-    assert.equal(items(result).length, 3);
-    const identities = new Set<string>();
-    for (const ticket of items(result)) {
-      assertNormalizedTicket(ticket);
-      assert.equal(ticket.identity.connector, connector.id);
-      assert.equal(ticket.identity.instance, connector.instance);
-      identities.add(sourceIdentityKey(ticket.identity));
-      assert.equal(ticket.evidence.subject.kind, 'ticket');
-    }
-    assert.equal(identities.size, 3);
-    for (const [capability, state] of [
-      [connector.capabilities.comments, items(result)[0]!.comments.state],
-      [connector.capabilities.relationships, items(result)[0]!.relationships.state],
-    ] as const) {
-      if (capability.state === 'unsupported') assert.equal(state, 'unsupported');
-      else assert.ok(state === 'complete' || state === 'partial');
-    }
-    const changes = await connector.discoverChanges({ scopeId: 'demo', since: { kind: 'cursor', value: 'old-source-cursor' } });
-    assert.equal(connector.capabilities.changes.state, 'unsupported');
-    assert.equal(changes.state, 'unsupported');
-    assert.equal('items' in changes, false);
-  });
-}
-
-connectorConformance('full non-Jira fixture', make);
-connectorConformance('connector with missing capabilities', () => new FixtureConnector({
-  acceptanceCriteriaField: 'criteria_v1',
-  gaps: { comments: { state: 'unsupported', diagnostic: { code: 'comments-unsupported', message: 'This source has no comments API.' } }, relationships: { state: 'unsupported', diagnostic: { code: 'relations-unsupported', message: 'This source has no relationships API.' } } },
-}));
-
 test('missing, unconfigured, unsupported and known-empty source fields remain distinct', async () => {
   const tickets = items(await readScopeSnapshot(make(), 'demo'));
   assert.deepEqual(tickets[1]!.description, available({ format: 'plain', text: '' }));

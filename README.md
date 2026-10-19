@@ -6,7 +6,8 @@ Portable, source-linked requirements knowledge. Jira Cloud is the first adapter 
 
 Current build: a bounded, resumable local export preview, with durable queues,
 protected writes, incremental Jira change discovery, conservative reconciliation,
-and portable source-linked OKF bundles. The synthetic fixture CLI runs without
+and portable source-linked OKF bundles with exact versioned evidence archives.
+Deterministic local retrieval searches those archives without Jira or AI. The synthetic fixture CLI runs without
 credentials or AI. See the [first-export guide](docs/first-export.md),
 [bounded sync commands](docs/sync.md), and [acceptance evidence](docs/phase-one-evidence.md).
 
@@ -37,6 +38,8 @@ Separate commands: `build`, `lint`, `typecheck`, `test`, `pack:check`.
 [CLI and architecture](docs/architecture.md) ·
 [OKF profile](docs/okf-profile.md) ·
 [Connector contract](docs/connector-contract.md) ·
+[Adapter development and conformance](docs/adapter-development.md) ·
+[Local retrieval and exact evidence](docs/retrieval.md) ·
 [Initialization/configuration](docs/configuration.md) ·
 [Jira retrieval](docs/jira-retrieval.md) ·
 [Jira normalization](docs/jira-normalization.md) ·

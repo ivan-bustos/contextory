@@ -9,6 +9,7 @@ import type { RelationshipInventoryEntry } from '../core/relationships.js';
 import { conceptPath, exportConcept, OKF_VERSION, parseConcept, serializeConcept, validateBundle } from './okf.js';
 import type { KnowledgeBundle, RecordKind } from './okf.js';
 import { assertSafeOutputContent } from '../output/policy.js';
+import { addPortableArchive } from '../retrieval/archive.js';
 
 export interface NormalizedExportOptions {
   /** Stable snapshot timestamp only used when a source has no usable creation/update time. */
@@ -69,6 +70,19 @@ function textSection(title: string, field: Field<TextContent>): string {
   // Plain-text source is escaped, Markdown source is preserved verbatim for evidence fidelity.
   const body = content === undefined ? '' : content.format === 'plain' ? content.text.split('\n').map(escape).join('\n') : content.text;
   return `## ${title}\n\n${[fieldNote(field), body === '' && content !== undefined ? '(Source field is explicitly empty.)' : body].filter(Boolean).join('\n\n')}`;
+}
+/** Exporter-owned source boundaries; imported headings cannot impersonate navigation. */
+function passageSections(parts: readonly string[], body: string): Array<{ section: string; startByte: number; endByte: number }> {
+  const sourceBody = parts.join('\n\n');
+  let offset = body.length - sourceBody.length - 1;
+  if (offset < 0 || body.slice(offset) !== `${sourceBody}\n`) throw new Error('Generated concept body does not preserve its source sections.');
+  const sections: Array<{ section: string; startByte: number; endByte: number }> = [];
+  for (const part of parts) {
+    const heading = /^## (Description|Acceptance criteria|Comment|Source status|Relationships)\n\n/u.exec(part);
+    if (heading && part.length > heading[0].length) sections.push({ section: heading[1]!, startByte: Buffer.byteLength(body.slice(0, offset + heading[0].length), 'utf8'), endByte: Buffer.byteLength(body.slice(0, offset + part.length), 'utf8') });
+    offset += part.length + 2;
+  }
+  return sections;
 }
 function collectionSummary(collection: Collection<unknown>): Record<string, unknown> {
   return 'items' in collection
@@ -187,14 +201,17 @@ export function renderNormalizedBundle(tickets: readonly NormalizedTicket[], opt
     extension.coverage = json({ comments: collectionSummary(ticket.comments), relationships: collectionSummary(ticket.relationships), attachments: collectionSummary(ticket.attachments) });
     extension.attachments = json(attachments);
     extension.relations = json(relations);
+    extension.passage_sections = passageSections(body, concept.body);
     add(document.path, serializeConcept(concept));
     for (const comment of comments) {
       const identity = commentIdentity(comment);
       const path = conceptPath(identity);
       const cited = citations(sourceLinks(comment.sourceUrls));
-      const record = exportConcept({ identity, kind: 'comment', title: `${label} / comment ${comment.immutableId}`, body: [`Imported source comment; not a newer authoritative replacement for requirements.`, `[Ticket](${relativeLink(path, ticketPath)})`, textSection('Comment', comment.body), `## Provenance\n\n${cited.body}`].join('\n\n'), ...(cited.resource ? { resource: cited.resource } : {}), sources: cited.sources, vendorMetadata: json(comment.vendorMetadata) }, { at: generatedAt(comment.updatedAt, comment.createdAt, options.snapshotAt), ...(options.by ? { by: options.by } : {}) });
+      const commentBody = [`Imported source comment; not a newer authoritative replacement for requirements.`, `[Ticket](${relativeLink(path, ticketPath)})`, textSection('Comment', comment.body), `## Provenance\n\n${cited.body}`];
+      const record = exportConcept({ identity, kind: 'comment', title: `${label} / comment ${comment.immutableId}`, body: commentBody.join('\n\n'), ...(cited.resource ? { resource: cited.resource } : {}), sources: cited.sources, vendorMetadata: json(comment.vendorMetadata) }, { at: generatedAt(comment.updatedAt, comment.createdAt, options.snapshotAt), ...(options.by ? { by: options.by } : {}) });
       const parsed = parseConcept(record.content);
       Object.assign(parsed.metadata.x_contextory as object, { origin: 'imported-source', ticket: comment.ticket, source_comment_id: comment.immutableId, author: comment.author, created_at: comment.createdAt, updated_at: comment.updatedAt, body_state: comment.body.state, evidence: stableEvidence(comment.evidence), relations: [{ kind: 'comment-of', target: relativeLink(path, ticketPath) }] });
+      (parsed.metadata.x_contextory as Record<string, unknown>).passage_sections = passageSections(commentBody, parsed.body);
       add(record.path, serializeConcept({ ...parsed, metadata: json(parsed.metadata) }));
     }
     // Includes all child comments, so comment edits change the ticket export checkpoint hash.
@@ -210,5 +227,5 @@ export function renderNormalizedBundle(tickets: readonly NormalizedTicket[], opt
   for (const [path, content] of Object.entries(files)) assertSafeOutputContent(content, path);
   const validation = validateBundle(files, { profile: true });
   if (!validation.valid || validation.diagnostics.length) throw new Error('Generated bundle failed profile or link validation; no source values are displayed.');
-  return { files: Object.fromEntries(Object.entries(files).sort(([a], [b]) => compare(a, b))), tickets: records };
+  return { files: addPortableArchive(files), tickets: records };
 }
