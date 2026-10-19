@@ -25,26 +25,24 @@ export interface RetryPolicy {
 export class JiraFailure extends Error {
   constructor(readonly diagnostic: Diagnostic, readonly inaccessible = false) { super(diagnostic.message); this.name = 'JiraFailure'; }
 }
-/** Fixed error vocabulary for the source-bound OAuth transport. Arbitrary messages never cross this seam. */
+/** Fixed error vocabulary for the source-bound API token transport. Arbitrary messages never cross this seam. */
 const transportDiagnostics = {
-  'credential-missing': ['jira-credential-missing', 'No OAuth credential is available for the configured reference. Complete authorized sign-in.', false, true],
-  'credential-expired': ['jira-credential-expired', 'The OAuth access token expired. Reauthenticate or replace the external credential.', false, true],
-  'credential-invalid': ['jira-credential-invalid', 'The external OAuth credential is invalid or has unsupported scopes.', false, true],
+  'credential-missing': ['jira-credential-missing', 'No Jira email and API token credential is available for the configured external reference.', false, true],
+  'credential-invalid': ['jira-credential-invalid', 'The external Jira email and API token credential is invalid.', false, true],
   'reference-mismatch': ['jira-reference-mismatch', 'The requested credential reference differs from the configured source.', false, true],
-  'source-mismatch': ['jira-source-mismatch', 'The OAuth grant does not match the configured Jira cloud ID and site URL.', false, true],
-  'scope-denied': ['jira-scope-denied', 'The OAuth grant does not have exactly the required read-only Jira scope.', false, true],
-  'authentication-denied': ['jira-authentication', 'Jira rejected the OAuth credential. It may be invalid, expired or revoked; reauthenticate.', false, true],
-  'permission-denied': ['jira-permission', 'Jira denied OAuth access. Check permissions without bypassing source restrictions.', false, true],
-  'request-denied': ['jira-request-denied', 'The OAuth transport permits only the implemented read-only Jira endpoints.', false, false],
-  'rate-limit': ['jira-rate-limit', 'Atlassian rate limit was reached while verifying OAuth access. Retry later.', true, false],
-  'service-unavailable': ['jira-unavailable', 'Atlassian is temporarily unavailable while verifying OAuth access. Retry later.', true, false],
-  'network': ['jira-network', 'The OAuth request could not reach Atlassian. Check the connection and retry.', true, false],
-  'timeout': ['jira-timeout', 'The OAuth request timed out. Retry the incomplete operation.', true, false],
-  'response': ['jira-response', 'Atlassian returned an invalid, redirected or oversized OAuth response.', false, false],
+  'source-mismatch': ['jira-source-mismatch', 'The configured Jira cloud ID and site URL do not match.', false, true],
+  'authentication-denied': ['jira-authentication', 'Jira rejected the API token credential. It may be invalid, expired or revoked; replace the external credential.', false, true],
+  'permission-denied': ['jira-permission', 'Jira denied API token access. Check permissions without bypassing source restrictions.', false, true],
+  'request-denied': ['jira-request-denied', 'The API token transport permits only the implemented read-only Jira endpoints.', false, false],
+  'rate-limit': ['jira-rate-limit', 'Atlassian rate limit was reached while verifying API token access. Retry later.', true, false],
+  'service-unavailable': ['jira-unavailable', 'Atlassian is temporarily unavailable while verifying API token access. Retry later.', true, false],
+  'network': ['jira-network', 'The API token request could not reach Atlassian. Check the connection and retry.', true, false],
+  'timeout': ['jira-timeout', 'The API token request timed out. Retry the incomplete operation.', true, false],
+  'response': ['jira-response', 'Atlassian returned an invalid, redirected or oversized API token response.', false, false],
 } as const;
 export type JiraTransportErrorCode = keyof typeof transportDiagnostics;
 export class JiraTransportError extends Error {
-  constructor(readonly code: JiraTransportErrorCode, readonly retryAfterMs?: number) { super('Jira OAuth transport failed.'); this.name = 'JiraTransportError'; }
+  constructor(readonly code: JiraTransportErrorCode, readonly retryAfterMs?: number) { super('Jira API token transport failed.'); this.name = 'JiraTransportError'; }
 }
 export function transportFailure(error: JiraTransportError): JiraFailure {
   const value = Object.hasOwn(transportDiagnostics, error.code) ? transportDiagnostics[error.code] : transportDiagnostics.response;
@@ -117,7 +115,7 @@ export function createJiraRequester(transport: JiraTransport, policy: RetryPolic
         if (!Number.isInteger(response.status)) throw fail('jira-response', 'Jira returned an invalid HTTP status.');
         if (response.status === 200) return response.body;
         if (response.status === 400) throw fail('jira-configuration', 'Jira rejected the configured scope or request. Check the project/JQL and field mapping.');
-        if (response.status === 401) throw fail('jira-authentication', 'Jira authentication failed or expired. Reauthenticate using the configured mechanism.', false, true);
+        if (response.status === 401) throw fail('jira-authentication', 'Jira rejected authentication. The credential may be invalid, expired or revoked; replace it externally.', false, true);
         if (response.status === 403) throw fail('jira-permission', 'Jira denied access. Check project, issue and comment permissions; access was not bypassed.', false, true);
         if (response.status === 404) throw fail('jira-not-found-or-inaccessible', 'Jira item was not found or is inaccessible. This does not establish deletion.', false, true);
         if (response.status !== 429 && (response.status < 500 || response.status > 599)) throw fail('jira-http', 'Jira request failed with an unsupported response. No remote error content was recorded.');

@@ -12,31 +12,30 @@ configuration inspection. See [the configuration contract](configuration.md) for
 exact flags, schema, safety checks and redaction. Help/version do not read
 credentials or runtime state, access the network, or change Git. Configuration
 commands are local-only. Bounded sync, resume, pause and redacted status are
-implemented for the offline fixture CLI and reusable source integration. Review
+implemented for the offline fixture and local Jira CLI. Review
 remains later work. See [bounded sync](sync.md).
 
 `src/config` owns versioned, credential-free configuration and no-clobber init.
-`src/connectors/jira` owns pure rich-text/record normalization and source-specific
-paged retrieval, reusable OAuth 2.0 (3LO) components, and a source-bound transport.
-OAuth is the accepted Jira method; configuration records it without storing any
-credential. A trusted confidential service owns authorization-code exchange and
-the app secret. An external resolver supplies access-token sessions; the source
-boundary verifies the configured cloud ID/site and required read scope before
-allowlisted Jira reads. All integration tests use simulated credentials.
+`src/connectors/jira` owns normalization, paged retrieval and the source-bound
+API-token transport. The owner selected local email + scoped API-token auth on
+19 October 2026, superseding OAuth. There is no Contextory server, callback,
+client secret or refresh-token lifecycle.
 
-`src/connectors/jira/oauth-session.ts` exposes `JiraOAuthSession` and
-`createAuthenticatedJiraConnector`; callers explicitly inject the external
-credential resolver and fetch implementation. The factory requires a validated
-Jira OAuth external reference and fails closed while configuration is pending.
+`src/connectors/jira/token-session.ts` supplies the authenticated connector
+factory. The CLI resolves `env:NAME` from `NAME_EMAIL` and `NAME_API_TOKEN` at run
+time and constructs `JiraConnector` → `JiraSyncSource` → `runSync`. Configuration
+stores only the label. Pending or legacy OAuth setup fails closed until the user
+configures new credentials. An unauthenticated tenant lookup checks the configured
+site/cloud ID before credentials are sent to the fixed Atlassian gateway;
+authenticated server information confirms site identity, and `/myself` verifies
+an account before source reads.
 
-The shipped CLI does not instantiate the OAuth components, resolve references,
-launch a browser/callback server, or create a live transport. No real app, service
-deployment or credential storage has been configured. The service boundary is a
-security requirement, not an owner-approved hosting choice. Access tokens expire;
-there is no offline access or refresh implementation. See
-[ADR 0002](decisions/0002-jira-authentication-proposal.md) and the
-[retrieval boundary](jira-retrieval.md). Jira relationship mapping and durable
-work/output are implemented as reusable APIs; see [snapshot export](snapshot-export.md).
+[ADR 0002](decisions/0002-jira-authentication-proposal.md) records the replacement
+and [authentication](jira-authentication.md) explains local setup and rotation.
+Mock tests do not establish real account acceptance; #17 remains a live gate.
+Jira relationship mapping and durable work/output remain reusable APIs; see
+[snapshot export](snapshot-export.md).
+
 The `src/sync` layer coordinates bounded discovery, retrieval, durable export and
 progress, with private rebuildable normalized caches separated from metadata-only
 state. Jira incremental discovery uses overlapping time windows, while the

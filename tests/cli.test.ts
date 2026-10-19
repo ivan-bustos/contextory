@@ -36,13 +36,13 @@ test('noninteractive fixture init, exact rerun, validation and redacted inspecti
 }));
 test('Jira init with explicit config preserves JQL and exposes auth limitation without leaking values', () => directory(root => {
   const jql = 'project = "PRIVATE" ORDER BY created DESC';
-  const args = ['init', '--config', 'custom.json', '--connector', 'jira-cloud', '--instance', 'private-cloud', '--site-url', 'https://private-tenant.atlassian.net', '--jql', jql, '--output', 'private-output', '--output-mode', 'knowledge-repository', '--credential-reference', 'ref:private-profile', '--batch-size', '20', '--repetitions', '2', '--max-tickets', '100', '--max-duration-seconds', '60', '--acceptance-criteria-field', 'customfield_123'];
-  const result = cli(args, root); assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /OAuth 2.0 \(3LO\) is selected/); assert.match(result.stdout, /setup remains pending/); assert.doesNotMatch(result.stdout, /owner decision/); assert.doesNotMatch(result.stdout, /private-/);
+  const args = ['init', '--config', 'custom.json', '--connector', 'jira-cloud', '--instance', 'private-cloud', '--site-url', 'https://private-tenant.atlassian.net', '--jql', jql, '--output', 'private-output', '--output-mode', 'knowledge-repository', '--credential-reference', 'env:PRIVATE_PROFILE', '--batch-size', '20', '--repetitions', '2', '--max-tickets', '100', '--max-duration-seconds', '60', '--acceptance-criteria-field', 'customfield_123'];
+  const result = cli(args, root); assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /API-token authentication is selected/); assert.match(result.stdout, /credentials and live access were not checked/); assert.doesNotMatch(result.stdout, /owner decision/); assert.doesNotMatch(result.stdout, /private-/);
   const stored = JSON.parse(readFileSync(join(root, 'custom.json'), 'utf8')) as { source: { scope: { value: string } }; authentication: object; limits: object };
-  assert.deepEqual(stored.authentication, { method: 'oauth2-3lo', state: 'external-reference', credentialReference: 'ref:private-profile' });
+  assert.deepEqual(stored.authentication, { method: 'api-token', state: 'external-reference', credentialReference: 'env:PRIVATE_PROFILE' });
   assert.equal(stored.source.scope.value, jql); assert.deepEqual(stored.limits, { batchSize: 20, repetitions: 2, maxTickets: 100, maxDurationSeconds: 60 });
   const inspect = cli(['config', 'inspect', '--config', 'custom.json'], root); assert.equal(inspect.status, 0); assert.doesNotMatch(inspect.stdout, /private-|PRIVATE/);
-  const visible = cli(['config', 'inspect', '--config', 'custom.json', '--show-values'], root); assert.equal(visible.status, 0); assert.match(visible.stdout, /private-output/); assert.doesNotMatch(visible.stdout, /private-profile/);
+  const visible = cli(['config', 'inspect', '--config', 'custom.json', '--show-values'], root); assert.equal(visible.status, 0); assert.match(visible.stdout, /private-output/); assert.doesNotMatch(visible.stdout, /PRIVATE_PROFILE/);
   assert.equal(cli(['config', 'validate'], root).status, 2);
 }));
 test('missing, conflicting and duplicate flags fail without side effects or input echo', () => directory(root => {
@@ -59,17 +59,17 @@ test('malformed config and unsupported schema are reported without parser snippe
   const future = cli(['config', 'validate', '--config', 'future.json'], root); assert.equal(future.status, 2); assert.doesNotMatch(future.stderr, /secret-value/);
 }));
 
-test('Jira init records the OAuth choice without claiming completed app setup or sign-in', () => directory(root => {
+test('Jira init records the API-token choice without claiming verified credentials or access', () => directory(root => {
   const args = ['init', '--connector', 'jira-cloud', '--instance', 'cloud', '--site-url', 'https://tenant.atlassian.net', '--project', 'DEMO', '--use-default-output'];
   const result = cli(args, root); assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /OAuth 2.0 \(3LO\) is selected/); assert.match(result.stdout, /setup remains pending/);
+  assert.match(result.stdout, /API-token authentication is selected/); assert.match(result.stdout, /credentials and live access were not checked/);
   const stored = JSON.parse(readFileSync(join(root, 'contextory.config.json'), 'utf8')) as { authentication: object };
-  assert.deepEqual(stored.authentication, { method: 'oauth2-3lo', state: 'pending' });
+  assert.deepEqual(stored.authentication, { method: 'api-token', state: 'pending' });
   const inspected = cli(['config', 'inspect'], root);
-  assert.equal(inspected.status, 0); assert.match(inspected.stdout, /oauth2-3lo/); assert.match(inspected.stdout, /setup-pending/);
-  assert.match(inspected.stdout, /not-wired-in-cli/); assert.doesNotMatch(inspected.stdout, /owner-decision/);
+  assert.equal(inspected.status, 0); assert.match(inspected.stdout, /api-token/); assert.match(inspected.stdout, /setup-pending/);
+  assert.match(inspected.stdout, /available-via-sync/); assert.doesNotMatch(inspected.stdout, /owner-decision/);
   const help = cli(['--help'], root);
-  assert.match(help.stdout, /approved OAuth 2.0 \(3LO\)/); assert.match(help.stdout, /Real app\/login setup is pending/);
+  assert.match(help.stdout, /email and scoped API token/); assert.match(help.stdout, /No credentials are persisted/);
 }));
 test('CLI exposes no login, credential values, or environment-secret options', () => directory(root => {
   for (const args of [['login'], ['auth', 'login'], ['init', '--connector', 'jira-cloud', '--use-default-output', '--client-secret', 'secret-value'], ['init', '--connector', 'jira-cloud', '--use-default-output', '--access-token', 'secret-value'], ['init', '--connector', 'jira-cloud', '--use-default-output', '--credential-env', 'SECRET_VALUE']]) {
@@ -94,7 +94,7 @@ net.Socket.prototype.connect = blocked;
 syncBuiltinESMExports();
 `);
   const guarded = (args: string[]) => spawnSync(process.execPath, ['--import', pathToFileURL(guard).href, executable, ...args], { encoding: 'utf8', cwd: root });
-  for (const args of [['--help'], ['--version'], ['init', '--connector', 'jira-cloud', '--instance', 'cloud', '--site-url', 'https://tenant.atlassian.net', '--project', 'DEMO', '--use-default-output', '--credential-reference', 'ref:work-profile'], ['config', 'validate'], ['config', 'inspect'], ['config', 'inspect', '--show-values']]) {
+  for (const args of [['--help'], ['--version'], ['init', '--connector', 'jira-cloud', '--instance', 'cloud', '--site-url', 'https://tenant.atlassian.net', '--project', 'DEMO', '--use-default-output', '--credential-reference', 'env:WORK_PROFILE'], ['config', 'validate'], ['config', 'inspect'], ['config', 'inspect', '--show-values']]) {
     const result = guarded(args); assert.equal(result.status, 0, result.stderr); assert.equal(result.stderr, '');
   }
 }));

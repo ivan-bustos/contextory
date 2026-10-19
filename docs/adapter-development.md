@@ -82,15 +82,15 @@ A `credentialReference` is an opaque lookup label, never a token. A declaration
 of `authentication: 'credential-reference'` does not prove a working session.
 Jira's raw injected transport reports authentication unsupported unless an
 authentication boundary is supplied. The conformance fixture supplies an inert
-reference-checking callback, not OAuth and not a real account.
+reference-checking callback, not a real account.
 
-For the existing Jira implementation, OAuth 2.0 (3LO) is the approved choice.
-[`createAuthenticatedJiraConnector`](../src/connectors/jira/oauth-session.ts)
-provides the source-bound factory using an explicitly supplied resolver and fetch
-implementation. App registration, trusted confidential-service hosting, secure
-storage, CLI login wiring, consent and a live smoke test remain separate gates;
-see [OAuth setup](jira-oauth.md) and [ADR 0002](decisions/0002-jira-authentication-proposal.md).
-Do not put a confidential client secret in a distributed adapter or CLI.
+For Jira, local email + scoped API tokens are the approved choice.
+[`createAuthenticatedJiraConnector`](../src/connectors/jira/token-session.ts)
+provides the source-bound factory with a credential resolver and fetch dependency.
+The CLI supplies an environment-backed resolver without persisting credentials.
+See [authentication](jira-authentication.md) and
+[ADR 0002](decisions/0002-jira-authentication-proposal.md). Live account acceptance
+remains separate from deterministic test success.
 
 Inject network dependencies for tests. Validate source binding before sending
 credentials; allowlist read endpoints, constrain redirects and response sizes,

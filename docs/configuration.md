@@ -40,7 +40,7 @@ rerun fails rather than overwriting an existing configuration.
 `--project` takes a project key matching `[A-Za-z][A-Za-z0-9_]*`. `--jql` preserves
 the exact supplied text, including whitespace, quotes, ordering and multiline
 formatting. No project clause, default ordering, or other filter is appended.
-Supplying both is an error. Jira site URLs must be HTTPS origins without userinfo,
+Supplying both is an error. Jira site URLs must be HTTPS `tenant.atlassian.net` origins without userinfo,
 paths beyond `/`, queries, fragments, or nondefault ports. The stable instance
 must be nonempty and cannot have outer whitespace or control characters. Source
 identity and URL are kept separately; no network discovery guesses either.
@@ -131,54 +131,41 @@ encryption, a secret store, or a complete export/privacy policy.
 - `--max-duration-seconds`: 1–604,800, default 300, wall-clock stopping budget for a future run
 
 All four must be finite positive integers. There is no zero/unlimited sentinel.
-A future runner must honor the earliest applicable limit and report bounded or
-partial retrieval instead of claiming completion. This batch validates and stores
-these settings only: no processing loop or synchronization command is wired to
-this configuration yet. An external caller using connector primitives directly
-must supply and enforce its own limits.
+The runner honors the earliest applicable limit and reports bounded or
+partial retrieval instead of claiming completion. The sync/resume scheduler enforces
+configured limits. An external caller using connector primitives directly must
+supply and enforce its own limits.
 
-## OAuth selected; real setup pending
+## Local API-token authentication
 
-The owner approved OAuth 2.0 (3LO) on 8 October 2026, with mock credentials for
-implementation and tests; registering a real app comes later. See
-[ADR 0002](decisions/0002-jira-authentication-proposal.md) for the approved choice,
-confidential-service boundary, and outstanding deployment setup.
+The 19 October 2026 owner decision supersedes OAuth; see
+[ADR 0002](decisions/0002-jira-authentication-proposal.md).
+New Jira configs record `authentication: { "method": "api-token", "state": "pending" }`.
+With `--credential-reference env:CONTEXTORY_JIRA`, they instead record
+`{ "method": "api-token", "state": "external-reference", "credentialReference": "env:CONTEXTORY_JIRA" }`.
+The reference selects `CONTEXTORY_JIRA_EMAIL` and `CONTEXTORY_JIRA_API_TOKEN` from
+the sync process environment. It is a variable-name prefix, never a credential.
+The user or password manager supplies values without plaintext persistence.
+See [local setup and rotation](jira-authentication.md).
 
-New Jira configs record `authentication: { "method": "oauth2-3lo", "state": "pending" }`.
-`pending` means real authentication setup remains incomplete, not that the product
-choice awaits approval. Optionally, `--credential-reference ref:work-profile`
-records `{ "method": "oauth2-3lo", "state": "external-reference", "credentialReference": "ref:work-profile" }`.
-The label is `ref:` plus a letter and up to 63 letters, digits, dots, underscores
-or hyphens. It is opaque input for an external resolver, never an environment
-variable name, token path, keychain selector, or credential value. A label alone
-proves neither a usable session nor access to the configured source.
+Initialization, validation and inspection remain network-free and do not read
+credentials. Sync/resume resolves them in memory and performs source-bound Jira
+reads. A configured reference alone proves neither authentication nor permission.
+There is no Contextory server or automatic token renewal.
 
-Reusable OAuth components can resolve an externally supplied session and verify
-source access for connector reads. Configuration commands never invoke that
-resolver or check authentication. They do not read credentials, contact Jira,
-start a callback server, or open a browser. There is no CLI login or credential
-store. Real app registration, service hosting, callback registration, and secure
-secret/session storage remain deployment work. A distributed CLI must never
-contain a real confidential client secret. The implemented grant requests only
-`read:jira-work`, returns an access-token session, and has no `offline_access`,
-refresh-token storage, or automatic refresh flow. Expiry requires a fresh grant.
+Schema version 1 remains the pre-release format. Legacy `oauth2-3lo` and
+methodless Jira authentication normalize to `api-token` / `pending`, discarding
+old authentication references instead of reinterpreting them as API tokens.
+Reading a legacy file does not rewrite it. Source scope, paths, limits, runtime
+state, output and human notes are preserved. Explicitly configure a new reference
+using `contextory config set-credential-reference --credential-reference env:CONTEXTORY_JIRA`
+to finish migration. The fixture uses `{ "state": "not-required" }`.
 
-Schema version 1 remains the pre-release format. Existing Jira auth objects that
-omit `method` are accepted and returned in memory with `method: "oauth2-3lo"`.
-Their `pending` state or external reference is preserved; neither becomes an
-authenticated state. Validation, inspection, and a matching init rerun do not
-rewrite the existing config file. An explicitly different or invalid method is
-rejected. The synthetic fixture still requires `{ "state": "not-required" }`
-and refuses an OAuth method or reference.
-
-Do not paste secrets into any argument or field, including a reference label,
-JQL, or a path. No access-token, client-secret, refresh-token, environment-secret,
-cookie, or HTTP-header option exists. Strict allowlists reject unknown fields at
-every schema object. That cannot recognize a secret disguised as ordinary text in
-an otherwise valid field. Credentials never belong in this config, portable
-knowledge, runtime state, logs, or package contents. Source scope and tenant
-details may themselves be confidential; review where you store/share the config
-and later source output.
+Never put email/token values into arguments, shared configuration, logs, generated
+knowledge, runtime state, Git or packages. Unknown credential fields are rejected;
+a value disguised as ordinary JQL or a path cannot always be recognized, so do
+not put secrets there either. Tenant/scope details and exported source content
+also require appropriate sharing judgment.
 
 ## Validate and inspect
 
@@ -200,13 +187,14 @@ limits, links-only attachments and readiness. It redacts instance, URL, exact
 scope, custom paths, field ID and credential reference. For an explicit local
 review, `--show-values` displays effective source/scope/layout values while always
 redacting the credential reference. Do not paste that output into public logs.
-Both modes report `not-wired-in-cli` for live retrieval and either `setup-pending`
-or `external-reference-unverified` for Jira authentication. A valid config does
-not establish a registered app, consent, a resolved session, or source access.
+Inspection distinguishes pending setup from an unverified external reference.
+A valid config does not establish resolved credentials or source access;
+Jira sync/resume performs those checks.
 `--show-values` is not accepted by `config validate`.
 
 The TypeScript API is exported from `src/config/index.ts`: `createConfig`,
-`validateConfig`, `initialize`, `loadConfig`, and `inspectConfig`. Input validation
+`validateConfig`, `initialize`, `loadConfig`, `inspectConfig`, and the explicit
+`setCredentialReference`. Input validation
 returns a new known-shape object; it does not silently normalize source intent.
 The on-disk example below records the approved method without any secret:
 
@@ -219,7 +207,7 @@ The on-disk example below records the approved method without any secret:
     "siteUrl": "https://example.atlassian.net",
     "scope": { "kind": "project", "value": "DEMO" }
   },
-  "authentication": { "method": "oauth2-3lo", "state": "pending" },
+  "authentication": { "method": "api-token", "state": "pending" },
   "output": {
     "mode": "code-repository",
     "generated": "knowledge/contextory/generated",

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ConfigError, createConfig, initialize, inspectConfig, loadConfig, validateConfig, validateRelativePath } from '../src/config/index.js';
+import { ConfigError, createConfig, initialize, inspectConfig, loadConfig, setCredentialReference, validateConfig, validateRelativePath } from '../src/config/index.js';
 
 const fixture = () => createConfig({ connector: 'storyboard-fixture', output: 'knowledge/contextory' });
 function directory(run: (root: string) => void) {
@@ -16,7 +16,7 @@ test('Jira initialization preserves exact scope and separates source identity fr
   const jql = '  project = "A B"\nAND summary ~ "keep OR change" ORDER BY created DESC  ';
   const config = createConfig({ connector: 'jira-cloud', instance: 'cloud-123', siteUrl: 'https://tenant.atlassian.net/', jql, output: 'knowledge/source', outputMode: 'knowledge-repository' });
   assert.deepEqual(config.source, { connector: 'jira-cloud', instance: 'cloud-123', siteUrl: 'https://tenant.atlassian.net/', scope: { kind: 'jql', value: jql } });
-  assert.deepEqual(config.authentication, { method: 'oauth2-3lo', state: 'pending' });
+  assert.deepEqual(config.authentication, { method: 'api-token', state: 'pending' });
   assert.equal(config.output.mode, 'knowledge-repository');
   assert.equal(config.output.generated, 'knowledge/source/generated');
   assert.equal(config.output.notes, 'knowledge/source/notes');
@@ -32,9 +32,9 @@ test('strict connector, scope and authentication compatibility', () => {
   assert.throws(() => createConfig({ connector: 'storyboard-fixture', output: 'knowledge', jql: 'anything' }));
   assert.throws(() => createConfig({ connector: 'storyboard-fixture', output: 'knowledge', credentialReference: 'ref:fixture' }));
   assert.throws(() => createConfig({ connector: 'storyboard-fixture', output: 'knowledge', siteUrl: 'https://example.com' }));
-  const config = createConfig({ connector: 'jira-cloud', instance: 'cloud', siteUrl: 'https://tenant.atlassian.net', project: 'EXACT_Project', credentialReference: 'ref:work-profile', output: 'knowledge' });
+  const config = createConfig({ connector: 'jira-cloud', instance: 'cloud', siteUrl: 'https://tenant.atlassian.net', project: 'EXACT_Project', credentialReference: 'env:WORK_PROFILE', output: 'knowledge' });
   assert.equal(config.source.scope.value, 'EXACT_Project');
-  assert.deepEqual(config.authentication, { method: 'oauth2-3lo', state: 'external-reference', credentialReference: 'ref:work-profile' });
+  assert.deepEqual(config.authentication, { method: 'api-token', state: 'external-reference', credentialReference: 'env:WORK_PROFILE' });
   invalid({ ...config, authentication: { state: 'not-required' } });
 });
 test('schema refuses secrets and unsupported or future fields without echoing them', () => {
@@ -66,11 +66,11 @@ test('portable output paths and all managed path overlaps are rejected', () => {
   invalid({ ...config, attachments: 'download' });
 });
 test('redacted inspection does not reveal source strings, paths, field IDs or credential labels', () => {
-  const config = createConfig({ connector: 'jira-cloud', instance: 'private-cloud', siteUrl: 'https://private-tenant.atlassian.net', jql: 'summary ~ "private-query"', output: 'private-output', credentialReference: 'ref:private-profile', acceptanceCriteriaField: 'customfield_123' });
+  const config = createConfig({ connector: 'jira-cloud', instance: 'private-cloud', siteUrl: 'https://private-tenant.atlassian.net', jql: 'summary ~ "private-query"', output: 'private-output', credentialReference: 'env:PRIVATE_PROFILE', acceptanceCriteriaField: 'customfield_123' });
   const report = JSON.stringify(inspectConfig(config));
   const visible = JSON.stringify(inspectConfig(config, { showValues: true }));
-  assert.match(visible, /private-query/u); assert.match(visible, /private-output/u); assert.doesNotMatch(visible, /private-profile/u);
-  assert.doesNotMatch(report, /private-/u); assert.match(report, /redacted/u); assert.match(report, /oauth2-3lo/u); assert.match(report, /external-reference-unverified/u); assert.doesNotMatch(report, /owner-decision/u);
+  assert.match(visible, /private-query/u); assert.match(visible, /private-output/u); assert.doesNotMatch(visible, /PRIVATE_PROFILE/u);
+  assert.doesNotMatch(report, /private-/u); assert.match(report, /redacted/u); assert.match(report, /api-token/u); assert.match(report, /external-reference-unverified/u); assert.doesNotMatch(report, /owner-decision/u);
 });
 test('fresh init creates private runtime plus generated and human notes; exact rerun preserves all files', () => directory(root => {
   const config = fixture();
@@ -149,40 +149,58 @@ test('configuration filenames must be portable, and invalid configurations creat
   assert.ok(!existsSync(join(root, '.contextory'))); assert.ok(!existsSync(join(root, '.contextory-init.lock')));
 }));
 
-test('approved OAuth method is explicit and legacy setup states normalize without resolving labels', () => {
+test('legacy OAuth references normalize to pending without resolving or reinterpreting labels', () => {
   const config = createConfig({ connector: 'jira-cloud', instance: 'cloud', siteUrl: 'https://tenant.atlassian.net', project: 'DEMO', output: 'knowledge' });
-  assert.deepEqual(validateConfig({ ...config, authentication: { state: 'pending' } }), config);
-  const legacy = { ...config, authentication: { state: 'external-reference', credentialReference: 'ref:work-profile' } };
-  const normalized = validateConfig(legacy);
-  assert.deepEqual(normalized.authentication, { method: 'oauth2-3lo', state: 'external-reference', credentialReference: 'ref:work-profile' });
-  assert.deepEqual(legacy.authentication, { state: 'external-reference', credentialReference: 'ref:work-profile' });
-  assert.match(JSON.stringify(inspectConfig(config)), /"authentication":"setup-pending"/u);
-  assert.match(JSON.stringify(inspectConfig(normalized)), /external-reference-unverified/u);
+  for (const method of [undefined, 'oauth2-3lo']) {
+    for (const auth of [{ state: 'pending' }, { state: 'external-reference', credentialReference: 'ref:work-profile' }]) {
+      const legacy = { ...config, authentication: { ...auth, ...(method ? { method } : {}) } };
+      assert.deepEqual(validateConfig(legacy), config);
+    }
+  }
   assert.deepEqual(fixture().authentication, { state: 'not-required' });
 });
 test('authentication rejects alternative methods, secret fields and incompatible setup states', () => {
   const config = createConfig({ connector: 'jira-cloud', instance: 'cloud', siteUrl: 'https://tenant.atlassian.net', project: 'DEMO', output: 'knowledge' });
-  for (const method of ['basic', 'api-token', 'oauth2', 'secret-value', null, 123]) {
+  for (const method of ['basic', 'oauth2', 'secret-value', null, 123]) {
     assert.throws(() => validateConfig({ ...config, authentication: { method, state: 'pending' } }), error => error instanceof ConfigError && !error.message.includes('secret-value'));
   }
   for (const field of ['accessToken', 'refreshToken', 'clientSecret', 'clientId', 'token', 'password', 'headers', 'environmentVariable', 'tokenFile', 'scopes', 'redirectUri']) {
     assert.throws(() => validateConfig({ ...config, authentication: { ...config.authentication, [field]: 'secret-value' } }), error => error instanceof ConfigError && !error.message.includes('secret-value'));
   }
-  invalid({ ...config, authentication: { method: 'oauth2-3lo', state: 'pending', credentialReference: 'ref:work' } });
-  invalid({ ...config, authentication: { method: 'oauth2-3lo', state: 'external-reference' } });
-  for (const credentialReference of ['secret-value', 'env:TOKEN', 'ref:with/slash', 'ref:with space', 'ref:', `ref:A${'a'.repeat(64)}`]) {
-    invalid({ ...config, authentication: { method: 'oauth2-3lo', state: 'external-reference', credentialReference } });
+  invalid({ ...config, authentication: { method: 'api-token', state: 'pending', credentialReference: 'ref:work' } });
+  invalid({ ...config, authentication: { method: 'api-token', state: 'external-reference' } });
+  for (const credentialReference of ['secret-value', 'ref:TOKEN', 'ref:with/slash', 'ref:with space', 'ref:', `ref:A${'a'.repeat(64)}`]) {
+    invalid({ ...config, authentication: { method: 'api-token', state: 'external-reference', credentialReference } });
   }
-  invalid({ ...config, authentication: { method: 'oauth2-3lo', state: 'authenticated' } });
-  for (const method of ['oauth2-3lo', null]) invalid({ ...fixture(), authentication: { method, state: 'not-required' } });
+  invalid({ ...config, authentication: { method: 'api-token', state: 'authenticated' } });
+  for (const method of ['api-token', null]) invalid({ ...fixture(), authentication: { method, state: 'not-required' } });
 });
-test('loading and repeating legacy initialization preserve the on-disk config and external label', () => directory(root => {
-  const config = createConfig({ connector: 'jira-cloud', instance: 'cloud', siteUrl: 'https://tenant.atlassian.net', project: 'DEMO', output: 'knowledge', credentialReference: 'ref:work-profile' });
+test('loading legacy configuration never rewrites OAuth labels', () => directory(root => {
+  const config = createConfig({ connector: 'jira-cloud', instance: 'cloud', siteUrl: 'https://tenant.atlassian.net', project: 'DEMO', output: 'knowledge' });
   initialize(config, undefined, root);
-  const legacy = JSON.stringify({ ...config, authentication: { state: 'external-reference', credentialReference: 'ref:work-profile' } }, null, 2);
+  const legacy = JSON.stringify({ ...config, authentication: { method: 'oauth2-3lo', state: 'external-reference', credentialReference: 'ref:work-profile' } }, null, 2);
   const path = join(root, 'contextory.config.json');
   writeFileSync(path, legacy);
   assert.deepEqual(loadConfig(undefined, root), config);
   assert.equal(initialize(config, undefined, root).state, 'unchanged');
   assert.equal(readFileSync(path, 'utf8'), legacy);
+}));
+
+test('explicit reference migration changes only authentication and preserves managed contents', () => directory(root => {
+  const config = createConfig({ connector: 'jira-cloud', instance: 'cloud', siteUrl: 'https://tenant.atlassian.net', jql: 'project = DEMO ORDER BY created DESC', output: 'knowledge', acceptanceCriteriaField: 'customfield_123' });
+  initialize(config, undefined, root);
+  const path = join(root, 'contextory.config.json');
+  writeFileSync(path, JSON.stringify({ ...config, authentication: { method: 'oauth2-3lo', state: 'external-reference', credentialReference: 'ref:legacy' } }));
+  const note = join(root, config.output.notes, 'human.md'); writeFileSync(note, 'Keep notes');
+  const state = join(root, '.contextory/state/keep.json'); writeFileSync(state, 'Keep state');
+  const updated = setCredentialReference('env:WORK', undefined, root);
+  assert.deepEqual(updated, { ...config, authentication: { method: 'api-token', state: 'external-reference', credentialReference: 'env:WORK' } });
+  assert.deepEqual(loadConfig(undefined, root), updated);
+  assert.equal(readFileSync(note, 'utf8'), 'Keep notes'); assert.equal(readFileSync(state, 'utf8'), 'Keep state');
+  const bytes = readFileSync(path, 'utf8');
+  assert.throws(() => setCredentialReference('literal-secret', undefined, root), ConfigError);
+  assert.equal(readFileSync(path, 'utf8'), bytes);
+  writeFileSync(join(root, '.contextory-init.lock'), 'Another writer');
+  assert.throws(() => setCredentialReference('env:OTHER', undefined, root), /locked/);
+  assert.equal(readFileSync(path, 'utf8'), bytes);
 }));

@@ -3,41 +3,40 @@ import type { Authentication } from '../contract.js';
 import { validateConfig } from '../../config/schema.js';
 import type { ContextoryConfig } from '../../config/schema.js';
 import { JiraConnector } from './connector.js';
-import { OAuthCredential, JiraOAuthFailure } from './oauth-grant.js';
+import { JiraApiTokenCredential } from './token-credential.js';
 import { cancelled, JiraTransportError, parseRetryAfter, transportFailure } from './transport.js';
 import type { JiraRequest, JiraResponse, JiraTransport, RetryPolicy } from './transport.js';
 
-export type JiraCredentialResolver = (reference: string, signal: AbortSignal) => Promise<OAuthCredential | undefined>;
-export interface JiraOAuthDependencies {
+export type JiraCredentialResolver = (reference: string, signal: AbortSignal) => Promise<JiraApiTokenCredential | undefined>;
+export interface JiraApiTokenDependencies {
   readonly resolveCredential: JiraCredentialResolver;
   readonly fetch: typeof fetch;
   readonly timeoutMs?: number;
   readonly maxResponseBytes?: number;
 }
-export interface JiraOAuthSessionOptions extends JiraOAuthDependencies {
+export interface JiraApiTokenSessionOptions extends JiraApiTokenDependencies {
   readonly instance: string;
   readonly siteUrl: string;
   readonly credentialReference: string;
 }
-const RESOURCES = 'https://api.atlassian.com/oauth/token/accessible-resources';
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 function reject(code: ConstructorParameters<typeof JiraTransportError>[0]): never { throw new JiraTransportError(code); }
 function origin(value: unknown): string {
   if (typeof value !== 'string' || value !== value.trim() || /[\u0000-\u0020\u007f\\?#]/u.test(value)) return reject('source-mismatch');
   try {
     const url = new URL(value);
-    if (url.protocol !== 'https:' || url.username || url.password || url.port || url.pathname !== '/') return reject('source-mismatch');
+    if (url.protocol !== 'https:' || url.username || url.password || url.port || url.pathname !== '/' || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.atlassian\.net$/.test(url.hostname)) return reject('source-mismatch');
     return url.origin;
   } catch { return reject('source-mismatch'); }
 }
 function bounded(value: number | undefined, fallback: number, max: number): number {
   const number = value ?? fallback;
-  if (!Number.isSafeInteger(number) || number < 1 || number > max) throw new Error('Invalid OAuth session resource limit.');
+  if (!Number.isSafeInteger(number) || number < 1 || number > max) throw new Error('Invalid API token session resource limit.');
   return number;
 }
 
-/** Source-bound, read-only OAuth session. Secrets remain behind private fields/resolver capabilities. */
-export class JiraOAuthSession {
+/** Source-bound, read-only API token session. Secrets remain behind private fields/resolver capabilities. */
+export class JiraApiTokenSession {
   #instance: string;
   #site: string;
   #reference: string;
@@ -45,19 +44,19 @@ export class JiraOAuthSession {
   #fetch: typeof fetch;
   #timeout: number;
   #maxBytes: number;
-  #credential: OAuthCredential | undefined;
+  #credential: JiraApiTokenCredential | undefined;
   #generation = 0;
-  constructor(options: JiraOAuthSessionOptions) {
+  constructor(options: JiraApiTokenSessionOptions) {
     if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,254}$/.test(options.instance)) reject('source-mismatch');
-    if (!/^ref:[A-Za-z][A-Za-z0-9._-]{0,63}$/.test(options.credentialReference)) reject('reference-mismatch');
+    if (!/^env:[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(options.credentialReference)) reject('reference-mismatch');
     this.#instance = options.instance; this.#site = origin(options.siteUrl); this.#reference = options.credentialReference;
     this.#resolver = options.resolveCredential; this.#fetch = options.fetch;
     this.#timeout = bounded(options.timeoutMs, 10_000, 120_000);
     this.#maxBytes = bounded(options.maxResponseBytes, 4 * 1024 * 1024, 8 * 1024 * 1024);
   }
-  toJSON(): object { return { type: 'JiraOAuthSession', authentication: this.#credential ? 'verified' : 'unverified', credential: '[redacted]' }; }
+  toJSON(): object { return { type: 'JiraApiTokenSession', authentication: this.#credential ? 'verified' : 'unverified', credential: '[redacted]' }; }
   [inspect.custom](): object { return this.toJSON(); }
-  /** No refresh grants are requested. Explicit authentication can replace a rotated external credential. */
+  /** Explicit authentication replaces a rotated external credential; no expiry is inferred. */
   async authenticate(request: { readonly credentialReference?: string; readonly signal?: AbortSignal } = {}): Promise<Authentication> {
     cancelled(request.signal);
     if (request.credentialReference !== undefined && request.credentialReference !== this.#reference) {
@@ -75,41 +74,48 @@ export class JiraOAuthSession {
       return { state: 'unauthenticated', diagnostic: failure.diagnostic };
     }
   }
-  #authorization(credential: OAuthCredential): string {
+  #authorization(credential: JiraApiTokenCredential): string {
     try { return credential.authorizationHeader(); }
-    catch (error) { return reject(error instanceof JiraOAuthFailure && error.code === 'oauth-expired' ? 'credential-expired' : 'credential-invalid'); }
+    catch { return reject('credential-invalid'); }
   }
-  async #resolve(signal?: AbortSignal): Promise<OAuthCredential> {
+  async #resolve(signal?: AbortSignal): Promise<JiraApiTokenCredential> {
     const credential = await this.#limited(async signal => {
       try { return await this.#resolver(this.#reference, signal); }
-      catch (error) { if (error instanceof JiraOAuthFailure && error.code === 'oauth-expired') return reject('credential-expired'); return reject('credential-invalid'); }
+      catch { return reject('credential-invalid'); }
     }, signal);
     if (credential === undefined) return reject('credential-missing');
-    if (!(credential instanceof OAuthCredential)) return reject('credential-invalid');
+    if (!(credential instanceof JiraApiTokenCredential)) return reject('credential-invalid');
     this.#authorization(credential);
     return credential;
   }
-  async #verify(signal?: AbortSignal, generation = this.#generation): Promise<void> {
-    const credential = await this.#resolve(signal);
-    const result = await this.#http(new URL(RESOURCES), 'GET', undefined, credential, signal);
+  #verifiedResponse(result: JiraResponse): unknown {
     if (result.status === 401) reject('authentication-denied');
     if (result.status === 403) reject('permission-denied');
     if (result.status === 429 || result.status >= 500) throw new JiraTransportError(result.status === 429 ? 'rate-limit' : 'service-unavailable', parseRetryAfter(result.headers, Date.now()));
-    if (result.status !== 200 || !Array.isArray(result.body) || result.body.length > 10_000) reject('response');
-    const resources = result.body.filter(item => object(item) && item.id === this.#instance && Array.isArray(item.scopes) && item.scopes.includes('read:jira-work'));
-    if (resources.length === 0) {
-      const hasSite = result.body.some(item => object(item) && item.id === this.#instance);
-      return reject(hasSite ? 'scope-denied' : 'source-mismatch');
-    }
-    if (resources.length !== 1) reject('source-mismatch');
-    const resource = resources[0] as Record<string, unknown>;
-    if (origin(resource.url) !== this.#site) reject('source-mismatch');
-    if ((resource.scopes as unknown[]).length !== 1 || (resource.scopes as unknown[])[0] !== 'read:jira-work') reject('scope-denied');
-    this.#authorization(credential); // The token might have expired during the resource check.
+    if (result.status !== 200) reject('response');
+    return result.body;
+  }
+  async #verify(signal?: AbortSignal, generation = this.#generation): Promise<void> {
+    const credential = await this.#resolve(signal);
+    // Public tenant lookup binds the configured site before any secret is transmitted.
+    // Only an Atlassian-hosted site is accepted; redirects and cookies are disabled.
+    const tenant = this.#verifiedResponse(await this.#http(new URL(`${this.#site}/_edge/tenant_info`), 'GET', undefined, undefined, signal));
+    if (!object(tenant) || typeof tenant.cloudId !== 'string') reject('response');
+    if (tenant.cloudId !== this.#instance) reject('source-mismatch');
     cancelled(signal);
     if (generation !== this.#generation) reject('credential-invalid');
-    // Parallel initial readers share the first verified credential in this generation.
-    // A later explicit authenticate() starts a new generation for rotation.
+    const info = this.#verifiedResponse(await this.#http(new URL(`https://api.atlassian.com/ex/jira/${this.#instance}/rest/api/3/serverInfo`), 'GET', undefined, credential, signal));
+    if (!object(info) || typeof info.baseUrl !== 'string') reject('response');
+    if (origin(info.baseUrl) !== this.#site) reject('source-mismatch');
+    cancelled(signal);
+    if (generation !== this.#generation) reject('credential-invalid');
+    const user = this.#verifiedResponse(await this.#http(new URL(`https://api.atlassian.com/ex/jira/${this.#instance}/rest/api/3/myself`), 'GET', undefined, credential, signal));
+    if (!object(user) || typeof user.accountId !== 'string' || !user.accountId.trim()) reject('response');
+    // The authenticated identity response is validated but never retained or exported.
+    // This source check does not introspect scopes or prove access to every issue.
+    // Jira enforces permissions and token scopes separately on each subsequent read.
+    cancelled(signal);
+    if (generation !== this.#generation) reject('credential-invalid');
     if (this.#credential === undefined) this.#credential = credential;
   }
   async #limited<T>(operation: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -156,12 +162,12 @@ export class JiraOAuthSession {
       try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size))); } catch { return reject('response'); }
     } finally { signal.removeEventListener('abort', stop); reader.releaseLock(); }
   }
-  async #http(url: URL, method: 'GET' | 'POST', body: string | undefined, credential: OAuthCredential, signal?: AbortSignal): Promise<JiraResponse> {
+  async #http(url: URL, method: 'GET' | 'POST', body: string | undefined, credential: JiraApiTokenCredential | undefined, signal?: AbortSignal): Promise<JiraResponse> {
     return this.#limited(async signal => {
-      const authorization = this.#authorization(credential);
+      const authorization = credential === undefined ? undefined : this.#authorization(credential);
       let response: Response | undefined;
       try {
-        response = await this.#fetch(url, { method, headers: { Accept: 'application/json', Authorization: authorization, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body }), redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', signal });
+        response = await this.#fetch(url, { method, headers: { Accept: 'application/json', ...(authorization === undefined ? {} : { Authorization: authorization }), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body }), redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', signal });
         if (response.redirected || (response.url && response.url !== url.href) || response.status >= 300 && response.status < 400) reject('response');
         const retryAfter = response.headers.get('retry-after');
         const headers = retryAfter !== null && retryAfter.length <= 128 ? { 'retry-after': retryAfter } : {};
@@ -174,7 +180,7 @@ export class JiraOAuthSession {
       }
     }, signal);
   }
-  /** Read-only endpoint allowlist; request URLs cannot redirect bearer tokens to source-provided hosts. */
+  /** Read-only endpoint allowlist; request URLs cannot redirect credentials to source-provided hosts. */
   readonly transport: JiraTransport = async (request: JiraRequest): Promise<JiraResponse> => {
     cancelled(request.signal);
     const project = /^\/rest\/api\/3\/project\/[A-Za-z][A-Za-z0-9_]*$/.test(request.path);
@@ -210,10 +216,10 @@ export class JiraOAuthSession {
 }
 
 /** Config-to-connector integration: credentials are resolved externally, never loaded from shared config. */
-export function createAuthenticatedJiraConnector(config: ContextoryConfig, dependencies: JiraOAuthDependencies & { readonly retry?: RetryPolicy }): JiraConnector {
+export function createAuthenticatedJiraConnector(config: ContextoryConfig, dependencies: JiraApiTokenDependencies & { readonly retry?: RetryPolicy }): JiraConnector {
   const value = validateConfig(config);
-  if (value.source.connector !== 'jira-cloud' || value.authentication.state !== 'external-reference') throw new Error('Jira OAuth requires an external credential reference and explicit source configuration.');
-  const session = new JiraOAuthSession({ ...dependencies, instance: value.source.instance, siteUrl: value.source.siteUrl, credentialReference: value.authentication.credentialReference });
+  if (value.source.connector !== 'jira-cloud' || value.authentication.state !== 'external-reference') throw new Error('Jira API token requires an external credential reference and explicit source configuration.');
+  const session = new JiraApiTokenSession({ ...dependencies, instance: value.source.instance, siteUrl: value.source.siteUrl, credentialReference: value.authentication.credentialReference });
   return new JiraConnector({ instance: value.source.instance, siteUrl: value.source.siteUrl, scope: value.source.scope, transport: session.transport, authentication: request => session.authenticate(request),
     ...(value.fields.acceptanceCriteria === undefined ? {} : { acceptanceCriteriaField: value.fields.acceptanceCriteria }), ...(dependencies.retry === undefined ? {} : { retry: dependencies.retry }) });
 }

@@ -2,9 +2,10 @@
 
 Issue #14 adds a noninteractive bounded scheduler over the durable state and
 protected output writer. The installed CLI works offline with the built-in
-`storyboard-fixture` source. Live Jira CLI login remains setup-gated: the reusable
-`JiraSyncSource` accepts an already authenticated Jira connector, but the CLI
-never resolves credential references, opens a login, or makes Jira requests.
+`storyboard-fixture` source and supports Jira with locally supplied email + scoped
+API-token credentials. Jira sync/resume resolves an environment reference and
+uses the authenticated connector with `JiraSyncSource` and `runSync`. See
+[Jira authentication](jira-authentication.md). Live acceptance remains unverified.
 
 ## Commands and limits
 

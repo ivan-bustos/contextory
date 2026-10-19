@@ -11,11 +11,13 @@ Deterministic local retrieval searches those archives without Jira or AI. The sy
 credentials or AI. See the [first-export guide](docs/first-export.md),
 [bounded sync commands](docs/sync.md), and [acceptance evidence](docs/phase-one-evidence.md).
 
-**Not yet a production live Jira CLI.** OAuth 2.0 (3LO) components and the
-source-bound read-only Jira transport are tested with simulated credentials.
-Real app registration, confidential-service hosting, login wiring, consent and a
-live Jira smoke test remain setup/release gates. Secrets stay in a trusted
-service, never in the distributed CLI. No package has been published.
+The Jira CLI uses local Atlassian email + scoped API-token authentication and
+bounded sync/resume directly against Atlassian, with no Contextory server.
+Only an environment-reference label is saved; credentials are supplied at run
+time. See [Jira authentication](docs/jira-authentication.md).
+**Live-account acceptance remains unverified:** deterministic/mock/package tests
+do not close [#17](https://github.com/ivan-bustos/contextory/issues/17).
+No package has been published.
 
 ## Develop and verify
 
@@ -43,8 +45,8 @@ Separate commands: `build`, `lint`, `typecheck`, `test`, `pack:check`.
 [Initialization/configuration](docs/configuration.md) ·
 [Jira retrieval](docs/jira-retrieval.md) ·
 [Jira normalization](docs/jira-normalization.md) ·
-[Accepted OAuth choice and setup boundary](docs/decisions/0002-jira-authentication-proposal.md) ·
-[OAuth components and setup](docs/jira-oauth.md) ·
+[Authentication decision and history](docs/decisions/0002-jira-authentication-proposal.md) ·
+[Local Jira authentication](docs/jira-authentication.md) ·
 [Relationships](docs/relationships.md) ·
 [Durable sync state](docs/sync-state.md) ·
 [Output recovery](docs/output-recovery.md) ·
