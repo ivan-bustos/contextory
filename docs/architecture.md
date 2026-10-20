@@ -22,10 +22,12 @@ API-token transport. The owner selected local email + scoped API-token auth on
 client secret or refresh-token lifecycle.
 
 `src/connectors/jira/token-session.ts` supplies the authenticated connector
-factory. The CLI resolves `env:NAME` from `NAME_EMAIL` and `NAME_API_TOKEN` at run
-time and constructs `JiraConnector` → `JiraSyncSource` → `runSync`. Configuration
-stores only the label. Pending or legacy OAuth setup fails closed until the user
-configures new credentials. An unauthenticated tenant lookup checks the configured
+factory. The CLI uses `CONTEXTORY_JIRA_EMAIL` and `CONTEXTORY_JIRA_API_TOKEN` by
+default, or resolves an explicit `env:NAME` from `NAME_EMAIL` and `NAME_API_TOKEN`
+without fallback. It constructs `JiraConnector` → `JiraSyncSource` → `runSync`.
+Configuration stores no credentials; pending and normalized legacy OAuth configs
+use the default pair without rewriting the file or reusing old references.
+Missing or invalid environment values fail closed. An unauthenticated tenant lookup checks the configured
 site/cloud ID before credentials are sent to the fixed Atlassian gateway;
 authenticated server information confirms site identity, and `/myself` verifies
 an account before source reads.

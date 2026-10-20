@@ -11,6 +11,7 @@ export type SourceConfig = {
   readonly scope: { readonly kind: 'project'; readonly value: string };
 };
 export type AuthenticationConfig =
+  /** No custom reference; sync uses the default environment variables, not a verified session. */
   | { readonly method: 'api-token'; readonly state: 'pending' }
   | { readonly state: 'not-required' }
   | { readonly method: 'api-token'; readonly state: 'external-reference'; readonly credentialReference: string };
@@ -36,6 +37,12 @@ export interface ContextoryConfig {
 
 export class ConfigError extends Error {
   constructor(message: string) { super(message); this.name = 'ConfigError'; }
+}
+export const DEFAULT_JIRA_CREDENTIAL_REFERENCE = 'env:CONTEXTORY_JIRA';
+/** Select a label only, without reading credentials or changing configuration. */
+export function jiraCredentialReference(authentication: AuthenticationConfig): string {
+  if (authentication.state === 'not-required') throw new ConfigError('Jira credential references require API-token authentication.');
+  return authentication.state === 'external-reference' ? authentication.credentialReference : DEFAULT_JIRA_CREDENTIAL_REFERENCE;
 }
 function fail(message: string): never { throw new ConfigError(message); }
 function record(value: unknown, allowed: readonly string[], label: string): Record<string, unknown> {
@@ -176,6 +183,6 @@ export function inspectConfig(config: ContextoryConfig, options: { readonly show
     output: { mode: value.output.mode, generated: display(value.output.generated), notes: display(value.output.notes) },
     runtime: { directory: '.contextory' }, limits: value.limits, attachments: value.attachments,
     fields: { acceptanceCriteria: value.fields.acceptanceCriteria === undefined ? 'unconfigured' : display(value.fields.acceptanceCriteria) },
-    readiness: { configuration: 'valid', liveRetrieval: 'available-via-sync; not checked by configuration commands', authentication: value.authentication.state === 'not-required' ? 'not-required' : value.authentication.state === 'pending' ? 'setup-pending' : 'external-reference-unverified; not resolved by configuration commands' },
+    readiness: { configuration: 'valid', liveRetrieval: 'available-via-sync; not checked by configuration commands', authentication: value.authentication.state === 'not-required' ? 'not-required' : value.authentication.state === 'pending' ? 'default-environment-unverified; not resolved by configuration commands' : 'external-reference-unverified; not resolved by configuration commands' },
   };
 }

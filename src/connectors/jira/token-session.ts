@@ -1,6 +1,6 @@
 import { inspect } from 'node:util';
 import type { Authentication } from '../contract.js';
-import { validateConfig } from '../../config/schema.js';
+import { jiraCredentialReference, validateConfig } from '../../config/schema.js';
 import type { ContextoryConfig } from '../../config/schema.js';
 import { JiraConnector } from './connector.js';
 import { JiraApiTokenCredential } from './token-credential.js';
@@ -218,8 +218,8 @@ export class JiraApiTokenSession {
 /** Config-to-connector integration: credentials are resolved externally, never loaded from shared config. */
 export function createAuthenticatedJiraConnector(config: ContextoryConfig, dependencies: JiraApiTokenDependencies & { readonly retry?: RetryPolicy }): JiraConnector {
   const value = validateConfig(config);
-  if (value.source.connector !== 'jira-cloud' || value.authentication.state !== 'external-reference') throw new Error('Jira API token requires an external credential reference and explicit source configuration.');
-  const session = new JiraApiTokenSession({ ...dependencies, instance: value.source.instance, siteUrl: value.source.siteUrl, credentialReference: value.authentication.credentialReference });
+  if (value.source.connector !== 'jira-cloud') throw new Error('Jira API token requires explicit Jira source configuration.');
+  const session = new JiraApiTokenSession({ ...dependencies, instance: value.source.instance, siteUrl: value.source.siteUrl, credentialReference: jiraCredentialReference(value.authentication) });
   return new JiraConnector({ instance: value.source.instance, siteUrl: value.source.siteUrl, scope: value.source.scope, transport: session.transport, authentication: request => session.authenticate(request),
     ...(value.fields.acceptanceCriteria === undefined ? {} : { acceptanceCriteriaField: value.fields.acceptanceCriteria }), ...(dependencies.retry === undefined ? {} : { retry: dependencies.retry }) });
 }

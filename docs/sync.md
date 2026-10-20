@@ -3,7 +3,8 @@
 Issue #14 adds a noninteractive bounded scheduler over the durable state and
 protected output writer. The installed CLI works offline with the built-in
 `storyboard-fixture` source and supports Jira with locally supplied email + scoped
-API-token credentials. Jira sync/resume resolves an environment reference and
+API-token credentials. Jira sync/resume uses `CONTEXTORY_JIRA_EMAIL` and
+`CONTEXTORY_JIRA_API_TOKEN` by default, or an optional custom environment reference, and
 uses the authenticated connector with `JiraSyncSource` and `runSync`. See
 [Jira authentication](jira-authentication.md). Live acceptance remains unverified.
 

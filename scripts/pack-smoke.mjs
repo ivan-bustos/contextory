@@ -54,10 +54,12 @@ try {
   if (exact.state !== 'resolved' || exact.passage.reference.documentDigest !== reference.documentDigest) throw new Error('Packed evidence did not resolve the exact archived version');
   if (files.some(path => /oauth-(?:grant|session)/.test(path))) throw new Error('Obsolete OAuth runtime is packaged');
   const jira = join(temporary, 'jira-workspace'); mkdirSync(jira);
-  const env = { ...process.env, CTY_PACK_EMAIL: 'packed-user@example.invalid', CTY_PACK_API_TOKEN: 'packed-token-sentinel', CTY_PACK_FAILURE: '',
+  const env = { ...process.env, CONTEXTORY_JIRA_EMAIL: 'packed-user@example.invalid', CONTEXTORY_JIRA_API_TOKEN: 'packed-token-sentinel', CTY_PACK_FAILURE: '',
     NODE_OPTIONS: `--import=${pathToFileURL(resolve('scripts/jira-pack-fixture.mjs')).href}` };
   const jiraRun = (args, expectedStatus = 0, environment = env) => run([...common, ...args], jira, expectedStatus, environment);
-  jiraRun(['init', '--connector', 'jira-cloud', '--instance', 'packed-cloud', '--site-url', 'https://packed-fixture.atlassian.net', '--project', 'DEMO', '--output', 'knowledge', '--credential-reference', 'env:CTY_PACK', '--batch-size', '1']);
+  const initialized = jiraRun(['init', '--connector', 'jira-cloud', '--instance', 'packed-cloud', '--site-url', 'https://packed-fixture.atlassian.net', '--project', 'DEMO', '--output', 'knowledge', '--batch-size', '1']);
+  if (!initialized.includes('CONTEXTORY_JIRA_EMAIL and CONTEXTORY_JIRA_API_TOKEN')) throw new Error('Packed Jira init did not explain the default variables');
+  const configBytes = readFileSync(join(jira, 'contextory.config.json'), 'utf8');
   writeFileSync(join(jira, 'knowledge/notes/human.md'), 'Keep this human note.\n');
   const boundedJira = JSON.parse(jiraRun(['sync', '--json'], 3));
   if (boundedJira.status !== 'incomplete' || boundedJira.counts.current !== 1) throw new Error(`Packed Jira sync did not retain bounded progress: ${JSON.stringify(boundedJira)}`);
@@ -69,6 +71,7 @@ try {
   if (repeatedJira.status !== 'complete' || repeatedJira.counts.current !== 2) throw new Error('Packed repeated Jira sync failed');
   if (JSON.stringify(before) !== JSON.stringify(Object.fromEntries(readdirSync(jiraConcepts).map(path => [path, readFileSync(join(jiraConcepts, path), 'utf8')])))) throw new Error('Repeated Jira sync changed stable concepts');
   if (readFileSync(join(jira, 'knowledge/notes/human.md'), 'utf8') !== 'Keep this human note.\n') throw new Error('Packed Jira sync modified human notes');
+  if (readFileSync(join(jira, 'contextory.config.json'), 'utf8') !== configBytes) throw new Error('Packed Jira sync rewrote the pending configuration');
   const secrets = ['packed-token-sentinel', 'packed-user@example.invalid', Buffer.from('packed-user@example.invalid:packed-token-sentinel').toString('base64')];
   const containsSecret = text => secrets.some(secret => text.includes(secret));
   const scan = directory => {
@@ -80,7 +83,7 @@ try {
   };
   scan(jira);
   for (const [extra, expected] of [
-    [{ CTY_PACK_API_TOKEN: '' }, /credentials are missing/],
+    [{ CONTEXTORY_JIRA_API_TOKEN: '' }, /CONTEXTORY_JIRA_EMAIL and CONTEXTORY_JIRA_API_TOKEN/],
     [{ CTY_PACK_FAILURE: '401' }, /jira-authentication/],
     [{ CTY_PACK_FAILURE: '403' }, /jira-permission/],
   ]) {
@@ -88,6 +91,14 @@ try {
     if (failure.status !== 2 || !expected.test(failure.stderr)) throw new Error('Packed Jira failure was not reported safely');
     if (containsSecret(failure.stdout + failure.stderr) || (failure.stdout + failure.stderr).includes('opaque remote body')) throw new Error('Packed Jira failure exposed credentials or remote error body');
   }
+  scan(jira);
+  jiraRun(['config', 'set-credential-reference', '--credential-reference', 'env:CTY_PACK']);
+  const customEnv = { ...env, CONTEXTORY_JIRA_EMAIL: 'unused-default@example.invalid', CONTEXTORY_JIRA_API_TOKEN: 'unused-default-token', CTY_PACK_EMAIL: env.CONTEXTORY_JIRA_EMAIL, CTY_PACK_API_TOKEN: env.CONTEXTORY_JIRA_API_TOKEN };
+  const customJira = JSON.parse(jiraRun(['sync', '--repetitions', '10', '--json'], 0, customEnv));
+  if (customJira.status !== 'complete' || customJira.counts.current !== 2) throw new Error('Packed Jira custom reference did not override the default variables');
+  const missingCustom = spawnSync(process.execPath, [npmCli, ...common, 'sync', '--json'], { cwd: jira, encoding: 'utf8', env: { ...customEnv, CTY_PACK_API_TOKEN: '' } });
+  if (missingCustom.status !== 2 || !/default variables are not used with a custom reference/.test(missingCustom.stderr)) throw new Error('Packed Jira custom reference fell back to default variables');
+  if (containsSecret(missingCustom.stdout + missingCustom.stderr)) throw new Error('Packed Jira custom failure exposed credentials');
   scan(jira);
 
   const jiraBundle = {}; const collectJira = (directory, prefix = '') => {

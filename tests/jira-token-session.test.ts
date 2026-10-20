@@ -189,10 +189,18 @@ test('API token externally rotated access token is used only after explicit reau
   await f.session.authenticate(); await f.session.transport(input());
   assert.equal(new Headers(f.requests[6]?.init?.headers).get('authorization'), basic('synthetic-replacement-token'));
 });
-test('API token config factory requires explicit Jira external-reference config', () => {
+test('API token config factory requires explicit Jira source configuration', () => {
   const f = fixture([]);
-  assert.throws(() => createAuthenticatedJiraConnector(createConfig({ connector: 'storyboard-fixture', output: 'knowledge' }), f.dependencies), /reference/);
-  assert.throws(() => createAuthenticatedJiraConnector(createConfig({ connector: 'jira-cloud', instance, siteUrl, project: 'TEST', output: 'knowledge' }), f.dependencies), /reference/);
+  assert.throws(() => createAuthenticatedJiraConnector(createConfig({ connector: 'storyboard-fixture', output: 'knowledge' }), f.dependencies), /Jira source/);
+});
+test('API token config factory resolves the default label for pending configuration without mutating it', async () => {
+  const pending = createConfig({ connector: 'jira-cloud', instance, siteUrl, project: 'TEST', output: 'knowledge' });
+  const before = JSON.stringify(pending); let resolutions = 0;
+  const f = fixture(verification(), { resolveCredential: async reference => { resolutions++; assert.equal(reference, 'env:CONTEXTORY_JIRA'); return credential(); } });
+  const adapter = createAuthenticatedJiraConnector(pending, f.dependencies);
+  assert.equal(resolutions, 0); assert.equal(f.requests.length, 0);
+  assert.equal((await adapter.authenticate()).state, 'authenticated');
+  assert.equal(resolutions, 1); assert.equal(JSON.stringify(pending), before);
 });
 test('API token reference -> source verification -> complete Jira/comment/relationship snapshot', async () => {
   const issued = credential();

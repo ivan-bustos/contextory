@@ -107,16 +107,18 @@ unsupported ambiguous JQL is rejected rather than broadened silently. See
 
 Set up local credentials as described in [Jira authentication](jira-authentication.md).
 Supply `CONTEXTORY_JIRA_EMAIL` and `CONTEXTORY_JIRA_API_TOKEN` through your password
-manager or protected process environment, then save only their reference:
+manager or protected process environment, then run sync:
 
 ```sh
-contextory config set-credential-reference --credential-reference env:CONTEXTORY_JIRA
 contextory sync --batch-size 1 --max-tickets 1 --json
 contextory resume --repetitions 5 --max-tickets 50 --json
 ```
 
-A reference alone does not prove access. Legacy OAuth or methodless credentials
-require this explicit new setup; do not delete output, notes or runtime state.
+No credential-reference setup command is required for new or existing pending
+configs, including legacy OAuth or methodless configurations. Old OAuth references
+are discarded in memory, never reused as API tokens. Config validation does not
+prove access. Custom environment references remain an optional advanced setting
+and override the default names without fallback. Do not delete output, notes or runtime state.
 Never store email/token values in arguments, configuration, logs, output or Git.
 
 Acceptance criteria use an explicit custom-field ID. Missing, unconfigured,
