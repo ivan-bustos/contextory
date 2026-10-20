@@ -145,6 +145,13 @@ immutable identity and path.
 
 ## Troubleshooting
 
+- Exit 2 with `Output error [CODE]`: the code and guidance are fixed diagnostics;
+  source text, paths and raw exception details are not displayed. For
+  `unsafe-content`, review source content locally without bypassing export safety.
+  For storage or recovery errors, preserve output and private recovery files.
+  Do not reset the workspace or retry repeatedly before addressing the cause.
+  Unknown errors retain the generic safe message. This changes diagnostics only,
+  not retry, recovery, or content-safety behavior.
 - Exit 3 with pending work: increase an appropriate finite limit or run `resume`.
 - Source failure: inspect its redacted code/retryability. Restore access or wait
   for a bounded retry; successful items remain intact.
