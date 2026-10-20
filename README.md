@@ -13,10 +13,13 @@ credentials or AI. See the [first-export guide](docs/first-export.md),
 
 The Jira CLI uses local Atlassian email + scoped API-token authentication and
 bounded sync/resume directly against Atlassian, with no Contextory server.
-Only an environment-reference label is saved; credentials are supplied at run
-time. See [Jira authentication](docs/jira-authentication.md).
+Supply `CONTEXTORY_JIRA_EMAIL` and `CONTEXTORY_JIRA_API_TOKEN` at run time through
+your environment or password manager, then run sync. No separate credential-reference
+setup is needed; custom environment references remain an advanced option.
+Credentials are never saved. See [Jira authentication](docs/jira-authentication.md).
 **Live-account acceptance remains unverified:** deterministic/mock/package tests
-do not close [#17](https://github.com/ivan-bustos/contextory/issues/17).
+do not replace the real-account acceptance required by
+[#17](https://github.com/ivan-bustos/contextory/issues/17).
 No package has been published.
 
 ## Develop and verify

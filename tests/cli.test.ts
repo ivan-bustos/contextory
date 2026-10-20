@@ -59,17 +59,22 @@ test('malformed config and unsupported schema are reported without parser snippe
   const future = cli(['config', 'validate', '--config', 'future.json'], root); assert.equal(future.status, 2); assert.doesNotMatch(future.stderr, /secret-value/);
 }));
 
-test('Jira init records the API-token choice without claiming verified credentials or access', () => directory(root => {
+test('Jira init explains default variables without claiming verified credentials or access', () => directory(root => {
   const args = ['init', '--connector', 'jira-cloud', '--instance', 'cloud', '--site-url', 'https://tenant.atlassian.net', '--project', 'DEMO', '--use-default-output'];
   const result = cli(args, root); assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /API-token authentication is selected/); assert.match(result.stdout, /credentials and live access were not checked/);
+  assert.match(result.stdout, /CONTEXTORY_JIRA_EMAIL and CONTEXTORY_JIRA_API_TOKEN/);
+  assert.match(result.stdout, /no credential-reference setup is needed/);
   const stored = JSON.parse(readFileSync(join(root, 'contextory.config.json'), 'utf8')) as { authentication: object };
   assert.deepEqual(stored.authentication, { method: 'api-token', state: 'pending' });
   const inspected = cli(['config', 'inspect'], root);
-  assert.equal(inspected.status, 0); assert.match(inspected.stdout, /api-token/); assert.match(inspected.stdout, /setup-pending/);
+  assert.equal(inspected.status, 0); assert.match(inspected.stdout, /api-token/); assert.match(inspected.stdout, /default-environment-unverified/);
   assert.match(inspected.stdout, /available-via-sync/); assert.doesNotMatch(inspected.stdout, /owner-decision/);
   const help = cli(['--help'], root);
   assert.match(help.stdout, /email and scoped API token/); assert.match(help.stdout, /No credentials are persisted/);
+  assert.match(help.stdout, /CONTEXTORY_JIRA_EMAIL and CONTEXTORY_JIRA_API_TOKEN/);
+  assert.match(help.stdout, /Advanced Jira authentication \(optional\)/);
+  assert.match(help.stdout, /missing custom values never fall back/);
 }));
 test('CLI exposes no login, credential values, or environment-secret options', () => directory(root => {
   for (const args of [['login'], ['auth', 'login'], ['init', '--connector', 'jira-cloud', '--use-default-output', '--client-secret', 'secret-value'], ['init', '--connector', 'jira-cloud', '--use-default-output', '--access-token', 'secret-value'], ['init', '--connector', 'jira-cloud', '--use-default-output', '--credential-env', 'SECRET_VALUE']]) {

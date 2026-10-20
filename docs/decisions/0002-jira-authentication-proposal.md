@@ -13,12 +13,17 @@ credentials. The proposed confidential service was never registered or deployed.
 On 19 October the owner discarded that architecture and selected local token
 authentication. OAuth grant/session runtime and its hosting requirements are
 removed, rather than retained as a parallel onboarding path.
+On 20 October the owner approved default environment variable names to remove the
+separate credential-reference setup step; explicit custom references remain optional.
 
 ## Current decision
 
 - Jira config uses `method: "api-token"`, with `pending` or `external-reference`
-  setup state. `env:NAME` selects `NAME_EMAIL` and `NAME_API_TOKEN` in the local
-  process environment. Shared configuration stores only the label.
+  state. New and existing `pending` configs use `CONTEXTORY_JIRA_EMAIL` and
+  `CONTEXTORY_JIRA_API_TOKEN` without another setup command. Optional `env:NAME`
+  references select `NAME_EMAIL` and `NAME_API_TOKEN` in the local process
+  environment, taking precedence without fallback. Shared configuration stores
+  no credentials and needs no rewrite to use the defaults.
 - Users or password managers supply credentials locally. Contextory does not
   persist plaintext credentials or use a Contextory server. Email/token values
   never belong in command arguments, shared config, logs, runtime state, portable
@@ -29,9 +34,10 @@ removed, rather than retained as a parallel onboarding path.
 - The CLI wires the connector into bounded sync/resume with existing recovery,
   output protection and durable queues. Config/status and local retrieval remain
   offline. Failure does not masquerade as successful emptiness.
-- Legacy OAuth and methodless references normalize to pending new credential
-  setup. They are never interpreted as API tokens. Explicit reference migration
-  preserves source/scope, limits, paths, runtime data, output and notes.
+- Legacy OAuth and methodless references normalize to pending default-environment
+  authentication. They are never interpreted as API tokens. Supplying the default
+  variables or optionally selecting a custom reference preserves source/scope,
+  limits, paths, runtime data, output and notes.
 
 ## Consequences and limits
 

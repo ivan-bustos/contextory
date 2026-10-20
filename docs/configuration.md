@@ -141,12 +141,21 @@ supply and enforce its own limits.
 The 19 October 2026 owner decision supersedes OAuth; see
 [ADR 0002](decisions/0002-jira-authentication-proposal.md).
 New Jira configs record `authentication: { "method": "api-token", "state": "pending" }`.
-With `--credential-reference env:CONTEXTORY_JIRA`, they instead record
-`{ "method": "api-token", "state": "external-reference", "credentialReference": "env:CONTEXTORY_JIRA" }`.
-The reference selects `CONTEXTORY_JIRA_EMAIL` and `CONTEXTORY_JIRA_API_TOKEN` from
-the sync process environment. It is a variable-name prefix, never a credential.
-The user or password manager supplies values without plaintext persistence.
-See [local setup and rotation](jira-authentication.md).
+For compatibility, `pending` remains the stored state, but it does not require
+a separate setup command: sync/resume automatically uses `CONTEXTORY_JIRA_EMAIL`
+and `CONTEXTORY_JIRA_API_TOKEN` from the process environment. This also works for
+existing pending configs without rewriting them. The user or password manager
+supplies values without plaintext persistence. See
+[local setup and rotation](jira-authentication.md).
+
+As an advanced option, `--credential-reference env:WORK_JIRA` records
+`{ "method": "api-token", "state": "external-reference", "credentialReference": "env:WORK_JIRA" }`.
+This selects `WORK_JIRA_EMAIL` and `WORK_JIRA_API_TOKEN` instead of the defaults.
+The reference is a variable-name prefix, never a credential. Explicit references
+always take precedence; missing or invalid custom values never fall back to the
+default pair. For an existing config, use
+`contextory config set-credential-reference --credential-reference env:WORK_JIRA`.
+Set `env:CONTEXTORY_JIRA` to return to the default pair.
 
 Initialization, validation and inspection remain network-free and do not read
 credentials. Sync/resume resolves them in memory and performs source-bound Jira
@@ -157,9 +166,9 @@ Schema version 1 remains the pre-release format. Legacy `oauth2-3lo` and
 methodless Jira authentication normalize to `api-token` / `pending`, discarding
 old authentication references instead of reinterpreting them as API tokens.
 Reading a legacy file does not rewrite it. Source scope, paths, limits, runtime
-state, output and human notes are preserved. Explicitly configure a new reference
-using `contextory config set-credential-reference --credential-reference env:CONTEXTORY_JIRA`
-to finish migration. The fixture uses `{ "state": "not-required" }`.
+state, output and human notes are preserved. Supply the default environment
+variables and run sync/resume; no reference migration is needed. The fixture
+uses `{ "state": "not-required" }`.
 
 Never put email/token values into arguments, shared configuration, logs, generated
 knowledge, runtime state, Git or packages. Unknown credential fields are rejected;
@@ -187,13 +196,16 @@ limits, links-only attachments and readiness. It redacts instance, URL, exact
 scope, custom paths, field ID and credential reference. For an explicit local
 review, `--show-values` displays effective source/scope/layout values while always
 redacting the credential reference. Do not paste that output into public logs.
-Inspection distinguishes pending setup from an unverified external reference.
+Inspection reports `default-environment-unverified` for pending configs and
+`external-reference-unverified` for explicit references. It does not inspect
+environment values, so neither state claims credentials are present.
 A valid config does not establish resolved credentials or source access;
 Jira sync/resume performs those checks.
 `--show-values` is not accepted by `config validate`.
 
 The TypeScript API is exported from `src/config/index.ts`: `createConfig`,
-`validateConfig`, `initialize`, `loadConfig`, `inspectConfig`, and the explicit
+`validateConfig`, `initialize`, `loadConfig`, `inspectConfig`, the label-only
+`jiraCredentialReference`, `DEFAULT_JIRA_CREDENTIAL_REFERENCE`, and the optional
 `setCredentialReference`. Input validation
 returns a new known-shape object; it does not silently normalize source intent.
 The on-disk example below records the approved method without any secret:

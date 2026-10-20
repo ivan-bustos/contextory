@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ConfigError, createConfig, initialize, inspectConfig, loadConfig, setCredentialReference, validateConfig, validateRelativePath } from '../src/config/index.js';
+import { ConfigError, createConfig, DEFAULT_JIRA_CREDENTIAL_REFERENCE, initialize, inspectConfig, jiraCredentialReference, loadConfig, setCredentialReference, validateConfig, validateRelativePath } from '../src/config/index.js';
 
 const fixture = () => createConfig({ connector: 'storyboard-fixture', output: 'knowledge/contextory' });
 function directory(run: (root: string) => void) {
@@ -17,6 +17,8 @@ test('Jira initialization preserves exact scope and separates source identity fr
   const config = createConfig({ connector: 'jira-cloud', instance: 'cloud-123', siteUrl: 'https://tenant.atlassian.net/', jql, output: 'knowledge/source', outputMode: 'knowledge-repository' });
   assert.deepEqual(config.source, { connector: 'jira-cloud', instance: 'cloud-123', siteUrl: 'https://tenant.atlassian.net/', scope: { kind: 'jql', value: jql } });
   assert.deepEqual(config.authentication, { method: 'api-token', state: 'pending' });
+  assert.equal(jiraCredentialReference(config.authentication), 'env:CONTEXTORY_JIRA');
+  assert.match(JSON.stringify(inspectConfig(config)), /default-environment-unverified/u);
   assert.equal(config.output.mode, 'knowledge-repository');
   assert.equal(config.output.generated, 'knowledge/source/generated');
   assert.equal(config.output.notes, 'knowledge/source/notes');
@@ -35,8 +37,22 @@ test('strict connector, scope and authentication compatibility', () => {
   const config = createConfig({ connector: 'jira-cloud', instance: 'cloud', siteUrl: 'https://tenant.atlassian.net', project: 'EXACT_Project', credentialReference: 'env:WORK_PROFILE', output: 'knowledge' });
   assert.equal(config.source.scope.value, 'EXACT_Project');
   assert.deepEqual(config.authentication, { method: 'api-token', state: 'external-reference', credentialReference: 'env:WORK_PROFILE' });
+  assert.equal(jiraCredentialReference(config.authentication), 'env:WORK_PROFILE');
   invalid({ ...config, authentication: { state: 'not-required' } });
 });
+test('default Jira reference is selected without modifying pending or legacy configuration', () => directory(root => {
+  const config = createConfig({ connector: 'jira-cloud', instance: 'cloud', siteUrl: 'https://tenant.atlassian.net', project: 'DEMO', output: 'knowledge' });
+  initialize(config, undefined, root);
+  const path = join(root, 'contextory.config.json');
+  for (const authentication of [config.authentication, { state: 'pending' }, { method: 'oauth2-3lo', state: 'external-reference', credentialReference: 'ref:old-profile' }]) {
+    const bytes = JSON.stringify({ ...config, authentication }, null, 2); writeFileSync(path, bytes);
+    const loaded = loadConfig(undefined, root);
+    assert.equal(jiraCredentialReference(loaded.authentication), DEFAULT_JIRA_CREDENTIAL_REFERENCE);
+    assert.equal(initialize(config, undefined, root).state, 'unchanged');
+    assert.equal(readFileSync(path, 'utf8'), bytes);
+  }
+  assert.throws(() => jiraCredentialReference(fixture().authentication), ConfigError);
+}));
 test('schema refuses secrets and unsupported or future fields without echoing them', () => {
   const config = fixture();
   for (const value of [{ ...config, token: 'secret-value' }, { ...config, schemaVersion: 2 }, { ...config, source: { ...config.source, headers: { Authorization: 'secret-value' } } }, { ...config, authentication: { state: 'token', token: 'secret-value' } }, { ...config, fields: { password: 'secret-value' } }]) {

@@ -26,8 +26,9 @@ retrieval can still exercise the adapter algorithms without implying live access
 ## Source-bound API-token reads
 
 `src/connectors/jira/token-session.ts` provides the authenticated connector
-factory for validated Jira `api-token` external-reference configuration. Pending
-setup fails closed. The CLI resolves the reference from the process environment;
+factory for validated Jira `api-token` configuration. Pending configs select the
+default `env:CONTEXTORY_JIRA` label; explicit custom references take precedence
+without fallback. The CLI resolves the selected pair from the process environment;
 embedding callers supply an explicit credential resolver and fetch dependency.
 Credential objects and authorization headers must never be logged or serialized.
 

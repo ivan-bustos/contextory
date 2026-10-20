@@ -19,7 +19,7 @@ callback, client secret or refresh token is required. See
 3. Initialize a bounded source, using your actual cloud ID and HTTPS site origin:
 
 ```sh
-contextory init --connector jira-cloud --instance CLOUD_ID --site-url https://your-site.atlassian.net --project DEMO --output knowledge/contextory --credential-reference env:CONTEXTORY_JIRA
+contextory init --connector jira-cloud --instance CLOUD_ID --site-url https://your-site.atlassian.net --project DEMO --output knowledge/contextory
 contextory config validate
 contextory sync --batch-size 1 --max-tickets 1 --json
 contextory status --json
@@ -32,18 +32,30 @@ Environment injection is not an OS keychain: processes with sufficient local
 privileges may inspect process environments or memory. JavaScript cannot promise
 reliable secret-string erasure. Use a trusted machine and least-privileged token.
 
-For an existing configuration, including legacy OAuth configuration:
+These default variable names work for new and existing pending configurations.
+There is no separate credential-reference setup command. Legacy OAuth or methodless
+authentication also uses these defaults after discarding the old reference in
+memory; old references are never reused as API tokens. Reading, validating,
+syncing or resuming does not rewrite the configuration file.
+
+### Advanced: custom environment names
+
+If you already use another variable prefix, select it explicitly at initialization
+with `--credential-reference env:WORK_JIRA`, or update an existing configuration:
 
 ```sh
-contextory config set-credential-reference --credential-reference env:CONTEXTORY_JIRA
+contextory config set-credential-reference --credential-reference env:WORK_JIRA
 ```
 
 Add `--config PATH` to every command when using a nondefault configuration.
 `env:NAME` resolves `NAME_EMAIL` and `NAME_API_TOKEN`; only that reference is saved.
+In this example, supply `WORK_JIRA_EMAIL` and `WORK_JIRA_API_TOKEN`. Explicit
+references take precedence over the defaults. If either custom value is missing
+or invalid, the command fails; it never silently falls back to a different account.
+To return to the default pair, set the reference to `env:CONTEXTORY_JIRA`.
 The configuration update preserves source/scope, paths, limits, runtime state,
-knowledge and notes. Legacy OAuth or methodless authentication first normalizes
-to pending setup; old references are never reused as API tokens. Reading or
-validating the file alone does not rewrite it or authenticate.
+knowledge and notes. Setting a reference does not resolve credentials or
+authenticate.
 
 Only Jira sync/resume resolves credentials and contacts Jira. Help, version,
 config, status, pause, retrieve and evidence remain offline. Sync/resume uses the
