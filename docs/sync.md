@@ -57,28 +57,69 @@ own bounded request retries in addition to these item-level limits.
 
 ## Exit codes and progress
 
-- `0`: sync/resume is complete for the selected source, or a status/pause/config
+- `0`: sync/resume is complete or its only remaining work is safety-blocked, or a status/pause/config
   command completed. A successful `status` exit does not itself mean sync is current;
-  inspect its `status` field.
+  inspect its `status` field. Safety-only warnings also keep `status: "incomplete"`;
+  exit zero is not proof of complete coverage.
 - `3`: safe incomplete sync: bounded work remains, a pause/signal/deadline stopped
   work, source discovery is incomplete, retries are pending/exhausted, reconciliation
   has unresolved candidates, or protected output conflicts need attention.
 - `2`: command/configuration/setup/safety failure. Preserve runtime files and
   resolve the reported fixed error before retrying.
 
-`--json` prints one versioned final object, suitable for scripts. Text and JSON
+`--json` prints one versioned final object to stdout, suitable for scripts. Text and JSON
 include pending/current/changed/failed/conflict counts, discovery coverage,
 processed attempts, batches, active processing count, and reconciliation status.
 A failure exposes only an opaque SHA-256 identity reference, a fixed failure code,
 attempt count/limit, retryable/exhausted flags, and an optional next-retry time.
-Neither output includes source identities, display keys, titles, query text,
+Neither final status format includes source identities, display keys, titles, query text,
 paths, raw exceptions, API cursors, credentials, or source bodies. Counts apply to
 the configured connector/instance; `retainedFromOtherSources` reports retained
 historical records without allowing an unrelated unfinished source to prevent this
 source's completion. Output-file conflicts remain globally protected.
 
+Live `sync`/`resume` activity is written to **stderr**, including with `--json`.
+It names authentication, recovery, discovery, ticket reads, comments, relationships,
+safety validation and output phases. Known ticket keys are displayed only if they
+match the bounded ASCII issue-key format; unavailable or invalid keys are not
+printed. No titles, descriptions, comment bodies, URLs, paths or credentials are
+included. Treat terminal logs containing ticket keys as potentially confidential.
+Slow asynchronous operations emit a heartbeat every five seconds; phase changes
+are immediate and duplicate page notifications are suppressed. A synchronous
+filesystem/CPU operation can block heartbeats until it returns, but its phase is
+announced before it begins. Timers stop when the command finishes.
+
+A `committed` activity means a verified output receipt was recorded. `staged`
+means validation/cache succeeded but output still awaits required baselines; it
+is not completion. Discovery may not yet know a ticket key. Shared bundle/storage
+errors are not misleadingly assigned to the last ticket. Per-ticket errors name
+only the safely validated key when known.
+
+A candidate rejected by the content safety policy emits a `safety-blocked`
+warning with its ticket key and fixed reason/field categories. That entire ticket
+and its comments are skipped, unsafe bytes are not cached or exported, previous
+published ticket/comment bytes at the time of rejection remain pinned against
+later sibling exports, and other tickets continue. Earlier healthy transactions
+are not rolled back. Portable manifests and archives remain consistent with the
+preserved bytes. The final object adds
+`safetyBlocked` (also included in `counts.failed` for compatibility). Such records
+remain incomplete and non-auto-retryable, rather than interrupted or current.
+A fully covered run with only safety blocks reports `reason: "safety-blocked"`
+and exits zero with warnings. Limits, partial discovery, real failures, conflicts
+and unrelated reconciliation problems retain their nonzero exit behavior.
+Fix source content locally, then use explicit `--retry-failed`, or allow a newly
+discovered revision to trigger a new attempt. Unchanged resume does not repeatedly
+fetch a blocked record or consume its retry budget. Runtime state is not reset.
+Authentication, network, filesystem and unknown errors are not downgraded.
+
+Jira comment collection follows every bounded pagination page before validation
+or export; a partial/failed page is a real retrieval failure, not a partial
+successful comment export. A safety block in any comment skips the whole ticket.
+
 The library's `onProgress` callback receives the same sanitized structure between
-items. `counts.conflicts` currently describes protected generated-output conflicts;
+items. An optional `onActivity` callback provides phase/ticket events. The CLI's
+programmatic `run` accepts `writeProgress` for streaming; without that sink it
+returns only its final stdout/stderr result and does not retain a progress log. `counts.conflicts` currently describes protected generated-output conflicts;
 it does not claim that later human review/decision workflows are implemented.
 
 ## Failures and retry policy

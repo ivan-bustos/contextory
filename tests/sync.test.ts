@@ -286,3 +286,170 @@ test('unsafe private cache path fails without leaking the run lease', async cont
   assert.equal(fs.existsSync(join(root, config.output.generated, '.contextory-run.lock')), false);
   assert.deepEqual(fs.readdirSync(target), []);
 }));
+
+test('activity precedes source reads and durable completion while progress stays content-free', () => directory(async (root, config) => {
+  const original = new Source([ticket('1')]); const activities: import('../src/sync/index.js').SyncActivity[] = []; const progress: string[] = [];
+  const source: SyncSource = { id: original.id, instance: original.instance,
+    discover: async request => { assert.equal(activities.at(-1)?.phase, 'discovering'); return original.discover(request); },
+    read: async (identity, request) => {
+      assert.deepEqual(activities.at(-1), { phase: 'reading-ticket', ticket: 'DEMO-1' });
+      request.onActivity?.({ phase: 'reading-comments', ticket: 'DEMO-1' });
+      request.onActivity?.({ phase: 'reading-relationships', ticket: 'DEMO-1' });
+      return original.read(identity);
+    },
+  };
+  const result = await runSync({ root, config, source, onActivity: item => {
+    activities.push(item);
+    if (item.phase === 'committed') assert.equal(readSyncStatus({ root, config }).counts.current, 1);
+  }, onProgress: item => progress.push(JSON.stringify(item)) });
+  assert.equal(result.status, 'complete');
+  assert.deepEqual(activities.map(item => item.phase), ['recovering', 'discovering', 'reading-ticket', 'reading-comments', 'reading-relationships', 'validating', 'validating', 'exporting', 'committed']);
+  assert.equal(activities.at(-1)?.ticket, 'DEMO-1');
+  assert.doesNotMatch(progress.join('\n'), /DEMO-|Requirement|sample-cloud|example.atlassian/);
+}));
+
+test('good, unsafe, good candidates continue with durable warning-only incomplete status', () => directory(async (root, config) => {
+  const blocked = { ...ticket('2'), description: available({ format: 'markdown' as const, text: '[Unsafe](file:///PRIVATE_TEST_MARKER)' }) };
+  const source = new Source([ticket('1'), blocked, ticket('3')]); const activities: import('../src/sync/index.js').SyncActivity[] = [];
+  const result = await runSync({ root, config, source, onActivity: item => activities.push(item) });
+  assert.equal(result.status, 'incomplete'); assert.equal(result.reason, 'safety-blocked'); assert.equal(result.safetyBlocked, 1);
+  assert.equal(result.counts.current, 2); assert.equal(result.counts.failed, 1);
+  assert.deepEqual(activities.filter(item => item.phase === 'safety-blocked'), [{ phase: 'safety-blocked', ticket: 'DEMO-2', reason: 'unsafe-link', field: 'description' }]);
+  assert.deepEqual(activities.filter(item => item.phase === 'committed').map(item => item.ticket), ['DEMO-1', 'DEMO-3']);
+  assert.doesNotMatch(JSON.stringify(result) + JSON.stringify(activities), /PRIVATE_TEST_MARKER|file:\/\//);
+  const record = state(root, config).records.find(item => item.identity.immutableId === '2')!;
+  assert.equal(record.retry.failure?.code, 'safety-blocked'); assert.equal(record.retry.failure?.retryable, false); assert.equal(record.lastSuccessful, undefined);
+  const fs = await import('node:fs');
+  assert.equal(fs.existsSync(join(root, config.output.generated, conceptPath(blocked.identity))), false);
+  assert.ok(fs.readdirSync(join(root, '.contextory/cache/snapshots')).every(file => !readFileSync(join(root, '.contextory/cache/snapshots', file), 'utf8').includes('PRIVATE_TEST_MARKER')));
+  const resumed = await runSync({ root, config, source, mode: 'resume' }); assert.equal(resumed.reason, 'safety-blocked'); assert.equal(resumed.processed, 0);
+  await runSync({ root, config, source }); assert.equal(source.reads.filter(id => id === '2').length, 1);
+  const status = readSyncStatus({ root, config }); assert.equal(status.safetyBlocked, 1); assert.equal(status.reason, 'safety-blocked');
+  const { formatProgress } = await import('../src/sync/index.js'); const summary = formatProgress(status);
+  assert.match(summary, /failed: 0; safety blocked: 1/); assert.match(summary, /Warnings: 1 safety-blocked/); assert.doesNotMatch(summary, /Failures:/);
+  source.tickets[1] = ticket('2');
+  const retry = await runSync({ root, config, source, mode: 'resume', retryFailed: true }); assert.equal(retry.status, 'complete'); assert.equal(retry.safetyBlocked, 0);
+}));
+
+test('blocked refresh retains published bytes and retries only a newer discovered revision', () => directory(async (root, config) => {
+  const source = new Source([ticket('1'), ticket('2'), ticket('3')]); await runSync({ root, config, source });
+  const original = generated(root, config, source.tickets[1]!); const previous = state(root, config).records[1]!.lastSuccessful;
+  source.tickets[1] = { ...source.tickets[1]!, description: available({ format: 'markdown', text: '[Unsafe](file:///PRIVATE_TEST_MARKER)' }), updatedAt: available('2026-10-11T00:00:00Z') };
+  const rejected = await runSync({ root, config, source }); assert.equal(rejected.reason, 'safety-blocked'); assert.equal(generated(root, config, source.tickets[1]!), original);
+  assert.deepEqual(state(root, config).records[1]!.lastSuccessful, previous);
+  source.tickets[1] = { ...ticket('2'), description: available({ format: 'plain', text: 'Safe newer revision' }), updatedAt: available('2026-10-12T00:00:00Z') };
+  const fixed = await runSync({ root, config, source }); assert.equal(fixed.status, 'complete'); assert.match(generated(root, config, source.tickets[1]!), /Safe newer revision/);
+}));
+
+test('safety warnings do not mask mixed retrieval failures, partial scans, limits or local write failures', () => directory(async (root, config) => {
+  const source = new Source([{ ...ticket('1'), description: available({ format: 'markdown' as const, text: '[Unsafe](file:///PRIVATE_TEST_MARKER)' }) }, ticket('2')]);
+  source.failures.add('2');
+  const mixed = await runSync({ root, config, source }); assert.equal(mixed.reason, 'failures'); assert.equal(mixed.safetyBlocked, 1);
+  source.failures.clear(); source.partial = true;
+  const partial = await runSync({ root, config, source, retryFailed: true, limits: { repetitions: 3 } }); assert.equal(partial.reason, 'partial-discovery');
+  source.partial = false;
+  const limited = await runSync({ root, config, source, retryFailed: true, limits: { batchSize: 1 } }); assert.notEqual(limited.reason, 'safety-blocked');
+  const { OutputError } = await import('../src/output/index.js'); const { ticketForError } = await import('../src/core/ticket-diagnostic.js');
+  source.tickets = [ticket('1'), ticket('2')];
+  await assert.rejects(runSync({ root, config, source, retryFailed: true, outputFault: point => { if (point === 'after-journal') throw new OutputError('disk-full', 'Private failure payload'); } }), error => error instanceof OutputError && error.code === 'disk-full' && ticketForError(error) === undefined);
+}));
+
+
+test('durable safety-blocked failure metadata cannot silently become automatic retry work', async () => {
+  const { validateFailure } = await import('../src/state/schema.js');
+  assert.deepEqual(validateFailure({ code: 'safety-blocked', retryable: false }), { code: 'safety-blocked', retryable: false });
+  for (const invalid of [
+    { code: 'safety-blocked', retryable: true },
+    { code: 'safety-blocked', retryable: false, nextRetryAt: snapshotAt },
+  ]) assert.throws(() => validateFailure(invalid), { code: 'invalid-state' });
+});
+
+
+test('isolated shared-navigation safety rejection warns with its known candidate ticket', () => directory(async (root, config) => {
+  const source = new Source([{ ...ticket('1'), vendorMetadata: { project: { id: '1', name: 'Private\u0000marker' } } }, ticket('2')]);
+  const activities: import('../src/sync/index.js').SyncActivity[] = [];
+  const result = await runSync({ root, config, source, onActivity: item => activities.push(item) });
+  assert.equal(result.reason, 'safety-blocked'); assert.equal(result.counts.current, 1);
+  assert.deepEqual(activities.filter(item => item.phase === 'safety-blocked'), [{ phase: 'safety-blocked', ticket: 'DEMO-1', reason: 'invalid-text', field: 'generated-document' }]);
+  assert.doesNotMatch(JSON.stringify(activities), /Private|marker/);
+}));
+
+test('source-thrown safety-shaped errors are not downgraded outside isolated export validation', () => directory(async (root, config) => {
+  const { OutputError } = await import('../src/output/index.js');
+  const { ticketForError } = await import('../src/core/ticket-diagnostic.js');
+  const source = new Source([ticket('1')]);
+  const error = new OutputError('unsafe-content', 'Private source error payload', 'unsafe-link', 'description');
+  source.read = async () => { throw error; };
+  const activities: import('../src/sync/index.js').SyncActivity[] = [];
+  await assert.rejects(runSync({ root, config, source, onActivity: value => activities.push(value) }), value => value === error);
+  assert.equal(ticketForError(error), 'DEMO-1');
+  assert.equal(activities.some(value => value.phase === 'safety-blocked'), false);
+}));
+
+for (const earlierHealthy of [false, true]) test(`safety rejection pins published ticket and comment bytes across ${earlierHealthy ? 'earlier and later' : 'later'} healthy sibling writes and resume`, () => directory(async (root, config) => {
+  const { commentIdentity } = await import('../src/export/normalized.js');
+  const { parsePortablePack } = await import('../src/retrieval/archive.js');
+  const fs = await import('node:fs');
+  const first = fixture()[0]!; assert.ok('items' in first.comments);
+  const before = ticket('1'); const later = ticket('2'); const additional = ticket('3');
+  const retained = { ...first, relationships: { state: 'complete' as const, items: [edge(first.identity, before.identity), edge(first.identity, later.identity), edge(first.identity, additional.identity)] } };
+  const source = new Source(earlierHealthy ? [before, retained] : [retained]);
+  await runSync({ root, config, source });
+  const paths = [conceptPath(retained.identity), ...first.comments.items.map(comment => conceptPath(commentIdentity(comment)))];
+  const published = (): Record<string, string> => Object.fromEntries(paths.map(path => [path, readFileSync(join(root, config.output.generated, path), 'utf8')]));
+  const baseline = published(); assert.match(baseline[paths[0]!]!, /resolution: external/);
+  const bad = { ...retained, updatedAt: available('2026-10-12T00:00:00Z'), comments: { state: 'complete' as const, items: first.comments.items.map(comment => ({ ...comment, body: available({ format: 'markdown' as const, text: '[Blocked](file:///PRIVATE_TEST_MARKER)' }) })) } };
+  const healthy = { ...before, displayKey: available('RENAMED-1'), title: available('Changed healthy sibling title'), updatedAt: available('2026-10-12T00:00:00Z') };
+  source.tickets = earlierHealthy ? [healthy, bad, later] : [bad, later];
+  let atRejection: Record<string, string> | undefined;
+  const events: string[] = [];
+  const result = await runSync({ root, config, source, onActivity: activity => {
+    if (activity.phase === 'committed') events.push(`committed:${activity.ticket}`);
+    if (activity.phase === 'safety-blocked') { atRejection = published(); events.push(`blocked:${activity.ticket}`); }
+  } });
+  assert.equal(result.reason, 'safety-blocked'); assert.ok(atRejection);
+  assert.deepEqual(published(), atRejection);
+  if (earlierHealthy) {
+    assert.notEqual(atRejection[paths[0]!], baseline[paths[0]!], 'a healthy transaction before rejection is not rolled back');
+    assert.match(atRejection[paths[0]!]!, /RENAMED-1/);
+    assert.deepEqual(events, ['committed:RENAMED-1', 'blocked:DEMO-10001', 'committed:DEMO-2']);
+  } else { assert.deepEqual(atRejection, baseline); assert.deepEqual(events, ['blocked:DEMO-10001', 'committed:DEMO-2']); }
+  assert.equal(atRejection[paths[1]!], baseline[paths[1]!], 'the published comment bytes remain unchanged');
+  const files = (relative = ''): Record<string, string> => Object.fromEntries(fs.readdirSync(join(root, config.output.generated, relative), { withFileTypes: true }).flatMap(entry => {
+    const path = relative ? `${relative}/${entry.name}` : entry.name;
+    return entry.isDirectory() ? Object.entries(files(path)) : [[path, readFileSync(join(root, config.output.generated, path), 'utf8')]];
+  }));
+  const assertPack = (): void => {
+    const pack = parsePortablePack(files()); assert.deepEqual(pack.diagnostics, []);
+    for (const path of paths) assert.equal(pack.concepts.find(concept => concept.path === path && concept.membership === 'current')?.content, atRejection![path]);
+  };
+  assertPack();
+  const resumed = await runSync({ root, config, source, mode: 'resume' });
+  assert.equal(resumed.processed, 0); assert.deepEqual(published(), atRejection); assertPack();
+  // A later invocation must reconstruct pins for persisted safety blocks, not
+  // merely reuse the in-memory map from the invocation that rejected the item.
+  source.tickets = [...source.tickets, additional];
+  const laterRun = await runSync({ root, config, source, limits: { repetitions: 3 } });
+  assert.equal(laterRun.reason, 'safety-blocked'); assert.deepEqual(published(), atRejection); assertPack();
+  source.tickets = source.tickets.map(item => item.identity.immutableId === retained.identity.immutableId ? { ...retained, title: available('Safe newer ticket revision'), updatedAt: available('2026-10-13T00:00:00Z') } : item);
+  const repaired = await runSync({ root, config, source, limits: { repetitions: 3 } });
+  assert.equal(repaired.status, 'complete'); assert.equal(repaired.safetyBlocked, 0);
+  assert.notDeepEqual(published(), atRejection); assert.match(published()[paths[0]!]!, /Safe newer ticket revision/);
+  assert.match(published()[paths[1]!]!, /Safe newer ticket revision/);
+  assert.deepEqual(parsePortablePack(files()).diagnostics, []);
+}));
+
+test('safety preservation refuses to adopt modified published ticket or comment bytes', () => directory(async (root, config) => {
+  const { commentIdentity } = await import('../src/export/normalized.js');
+  const { OutputError } = await import('../src/output/index.js');
+  const retained = fixture()[0]!; assert.ok('items' in retained.comments);
+  const source = new Source([retained]); await runSync({ root, config, source });
+  const path = join(root, config.output.generated, conceptPath(commentIdentity(retained.comments.items[0]!)));
+  writeFileSync(path, 'Human edited comment must never become trusted generated content');
+  source.tickets = [{ ...retained, description: available({ format: 'markdown', text: '[Blocked](file:///PRIVATE_TEST_MARKER)' }), updatedAt: available('2026-10-12T00:00:00Z') }, ticket('2')];
+  const activities: import('../src/sync/index.js').SyncActivity[] = [];
+  await assert.rejects(runSync({ root, config, source, onActivity: value => activities.push(value) }), error => error instanceof OutputError && error.code === 'concurrent-change');
+  assert.equal(readFileSync(path, 'utf8'), 'Human edited comment must never become trusted generated content');
+  assert.equal(activities.some(item => item.phase === 'safety-blocked'), false);
+  assert.equal(activities.some(item => item.phase === 'committed'), false);
+}));

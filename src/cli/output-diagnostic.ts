@@ -1,4 +1,5 @@
 import { OutputError } from '../output/index.js';
+import { ticketForError } from '../core/ticket-diagnostic.js';
 
 /** Fixed diagnostics only: error messages, causes, stacks and input values are never rendered. */
 const OUTPUT_GUIDANCE: Readonly<Record<string, string>> = Object.freeze({
@@ -39,6 +40,7 @@ export function outputDiagnostic(error: unknown): string | undefined {
         if (typeof field === 'string' && ['generated-document', 'description', 'acceptance-criteria', 'comment'].includes(field)) detail += ` Field: ${field}.`;
       }
     }
-    return `Output error [${code}].${detail} ${OUTPUT_GUIDANCE[code]} No source values were displayed.`;
+    const ticket = ticketForError(error);
+    return `Output error [${code}].${ticket ? ` Ticket ${ticket}.` : ''}${detail} ${OUTPUT_GUIDANCE[code]} ${ticket ? 'No source body or credential values were displayed.' : 'No source values were displayed.'}`;
   } catch { return undefined; }
 }

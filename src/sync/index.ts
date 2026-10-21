@@ -5,3 +5,4 @@ export { SyncSourceError } from './source.js';
 export type { SyncDiscoveryPage, SyncSource } from './source.js';
 export { formatProgress, readSyncStatus, requestPause } from './status.js';
 export type { SyncProgress, SyncReason } from './status.js';
+export type { SyncActivity, SyncActivityPhase, SyncActivityFailureCode, SyncReadActivity } from './activity.js';

@@ -1,4 +1,5 @@
 import { isTimestamp } from '../../core/evidence.js';
+import { safeTicketKey, withTicketContext } from '../../core/ticket-diagnostic.js';
 import type { Diagnostic, NormalizedTicket, SourceIdentity } from '../../core/model.js';
 import { collectPages } from '../contract.js';
 import type { SyncSource } from '../../sync/source.js';
@@ -82,17 +83,24 @@ export class JiraSyncSource implements SyncSource {
       checkpoint: request.checkpoint ?? null, forceFull: request.forceFull ?? false, mode, inner: result.nextCursor } satisfies Cursor);
     const nextCheckpoint = result.checkpoint === null ? undefined : encode({ version: 1, binding: this.connector.checkpointBinding,
       since: result.checkpoint.value, lastFullReadAt: mode === 'full' ? result.checkpoint.value : checkpoint!.lastFullReadAt } satisfies Checkpoint);
-    return { items: result.items.map(change => ({ identity: change.identity, ...(change.sourceUpdatedAt === undefined ? {} : { sourceUpdatedAt: change.sourceUpdatedAt }) })), nextCursor, complete: result.coverage === 'complete', discoveryMode: mode,
+    return { items: result.items.map(change => ({ identity: change.identity, ...(safeTicketKey(change.sourceKey) === undefined ? {} : { sourceKey: safeTicketKey(change.sourceKey)! }), ...(change.sourceUpdatedAt === undefined ? {} : { sourceUpdatedAt: change.sourceUpdatedAt }) })), nextCursor, complete: result.coverage === 'complete', discoveryMode: mode,
       ...(nextCheckpoint === undefined ? {} : { checkpoint: nextCheckpoint }) };
   }
-  async read(identity: SourceIdentity, request: { readonly signal?: AbortSignal }): Promise<NormalizedTicket> {
+  async read(identity: SourceIdentity, request: Parameters<SyncSource['read']>[1]): Promise<NormalizedTicket> {
+    request.onActivity?.({ phase: 'reading-ticket' });
     const detail = await this.connector.readTicket(identity, request.signal);
     if (detail.state !== 'ticket') return retrieval(detail.diagnostic);
-    const pageOptions = request.signal === undefined ? {} : { signal: request.signal };
-    const comments = await collectPages(page => this.connector.listComments({ ...page, ticket: identity }), pageOptions);
-    if (comments.state !== 'complete') return retrieval('diagnostics' in comments ? comments.diagnostics[0] : comments.diagnostic);
-    const relationships = await collectPages(page => this.connector.listRelationships({ ...page, ticket: identity }), pageOptions);
-    if (relationships.state !== 'complete') return retrieval('diagnostics' in relationships ? relationships.diagnostics[0] : relationships.diagnostic);
-    return { ...detail.ticket, comments, relationships };
+    const ticket = safeTicketKey('value' in detail.ticket.displayKey ? detail.ticket.displayKey.value : undefined);
+    const context = ticket === undefined ? {} : { ticket };
+    try {
+      const pageOptions = request.signal === undefined ? {} : { signal: request.signal };
+      request.onActivity?.({ phase: 'reading-comments', ...context });
+      const comments = await collectPages(page => this.connector.listComments({ ...page, ticket: identity }), pageOptions);
+      if (comments.state !== 'complete') return retrieval('diagnostics' in comments ? comments.diagnostics[0] : comments.diagnostic);
+      request.onActivity?.({ phase: 'reading-relationships', ...context });
+      const relationships = await collectPages(page => this.connector.listRelationships({ ...page, ticket: identity }), pageOptions);
+      if (relationships.state !== 'complete') return retrieval('diagnostics' in relationships ? relationships.diagnostics[0] : relationships.diagnostic);
+      return { ...detail.ticket, comments, relationships };
+    } catch (error) { throw withTicketContext(error, ticket); }
   }
 }

@@ -5,6 +5,7 @@ import { normalizeJiraIssue, normalizeJiraComment, normalizeJiraRelationships, n
 import { cancelled, createJiraRequester, fail, JiraFailure } from './transport.js';
 import type { JiraTransport, RetryPolicy } from './transport.js';
 import { isTimestamp } from '../../core/evidence.js';
+import { safeTicketKey } from '../../core/ticket-diagnostic.js';
 import { DEFAULT_JIRA_OVERLAP_MS, jiraUpdatedSinceJql } from './incremental.js';
 
 export interface JiraConnectorOptions {
@@ -34,6 +35,7 @@ interface Cursor {
 }
 interface DiscoveryIdentity {
   readonly identity: SourceIdentity;
+  readonly sourceKey?: string;
   readonly sourceUpdatedAt?: string;
 }
 function object(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
@@ -153,7 +155,9 @@ export class JiraConnector implements Connector {
         if (seen.has(issue.id)) { diagnostics.push(moving()); continue; }
         seen.add(issue.id);
         const updated = normalizeJiraTimestamp(revisions && object(issue.fields) ? issue.fields.updated : undefined);
+        const sourceKey = safeTicketKey(issue.key);
         items.push({ identity: { connector: this.id, instance: this.instance, immutableId: issue.id },
+          ...(sourceKey === undefined ? {} : { sourceKey }),
           ...(updated.state === 'available' ? { sourceUpdatedAt: updated.value } : {}) });
       }
       cursor.seen = [...seen];
