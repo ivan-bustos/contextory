@@ -25,6 +25,58 @@ test('Jira unlinked HTTPS prose exports without treating Markdown escapes as act
   assert.doesNotThrow(() => assertSafeOutputContent('| Left | Right |\n| ---- | ---- |\n|www.example.com|other|'));
 });
 
+test('Jira wiki-style links followed by prose retain safe escaped closing brackets', () => {
+  for (const url of [
+    'https://example.invalid',
+    'https://example.invalid:443',
+    'https://example.invalid/browse/DEMO-7',
+    'https://example.invalid/browse/DEMO-7?focusedCommentId=100&page=comment-tabpanel#comment-100',
+    'https://example.invalid/a_b-c?q=hello&view=full',
+    'www.example.invalid/browse/DEMO-7',
+  ]) {
+    const source = `Context [DEMO-7|${url}] (follow-up).`;
+    for (const description of [normalizeJiraRichText(source), richText(source)]) {
+      assert.ok('value' in description);
+      const before = JSON.stringify(description);
+      const rendered = renderNormalizedBundle([{ ...ticket(), description }], exportOptions);
+      assert.equal(JSON.stringify(description), before, 'Source field is not rewritten');
+      if (description.value!.format === 'markdown') {
+        assert.doesNotThrow(() => assertSafeOutputContent(description.value!.text));
+        assert.ok(Object.values(rendered.files).some(content => content.includes(description.value!.text)), 'Source Markdown bytes survive the export');
+      }
+    }
+  }
+});
+
+test('wiki-style URL boundaries retain literal backslash, credential and raw-context protection', () => {
+  for (const url of [
+    'https://example.invalid/private\\',
+    String.raw`https://example.invalid/\private`,
+    'https://example.invalid/%5cprivate',
+    'https://name:pass@example.invalid/path',
+    'https://example.invalid/path?sig=x',
+    'https://example.invalid/path]?sig=x',
+    'https://example.invalid/path?access_token=short',
+    'www.example.invalid/path?sig=x',
+    'https://example.invalid/&bsol;',
+    'https://example.invalid/&copy;',
+  ]) {
+    const source = `Context [DEMO-7|${url}] (follow-up).`;
+    for (const description of [normalizeJiraRichText(source), richText(source)]) {
+      assert.throws(() => renderNormalizedBundle([{ ...ticket(), description }], exportOptions), error => error instanceof OutputError && error.reason === 'unsafe-link' && error.field === 'description');
+    }
+  }
+  const escaped = String.raw`https://example\.invalid/path\]`;
+  for (const source of [
+    `\`\`\`text\n${escaped}\n\`\`\``,
+    `---\nresource: ${escaped}\n---\nBody`,
+    `[label](<${escaped}>)`,
+    `<a href="${escaped}">label</a>`,
+    `[label](safe.md "${escaped}")`,
+    `[label][reference]\n\n[reference]: <${escaped}>`,
+  ]) unsafe(source);
+});
+
 test('actual backslashes, unsafe schemes, credentials and signed URLs remain rejected', () => {
   for (const text of [String.raw`See https://example.invalid\private`, String.raw`See https://example.invalid\.private`, 'See https://example.invalid/%5cprivate', 'See https://example.invalid/?access_token=example', 'See www.example.invalid/?sig=example']) {
     const description = richText(text);

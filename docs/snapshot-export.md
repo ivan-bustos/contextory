@@ -87,7 +87,11 @@ The portable evidence archive described below preserves exact exported versions;
 human decision reassessment remains later work.
 
 Obvious credential-bearing metadata, private keys, authorization material and
-credential URLs are rejected without echoing source values. This is a defensive
+credential URLs are rejected without echoing source values. Ordinary Basic-auth
+discussion in description, acceptance-criteria and comment prose is not itself a
+credential. Encoded Basic username/password payloads and explicit Authorization
+headers remain blocked; this distinction does not relax Bearer, literal code,
+HTML or metadata screening. This is a defensive
 boundary, not an assurance that arbitrary prose contains no confidential data.
 Export only source scope that the user has authorized for the selected local
 repository. Human notes remain in the separate configured notes directory.
