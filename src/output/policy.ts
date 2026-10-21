@@ -160,7 +160,15 @@ export function assertSafeOutputContent(content: string, fromPath = 'index.md', 
         // Validate the full GFM URL span, not a punctuation-truncated regex token.
         // Decode only an unambiguous plain-text parse; ambiguous syntax retains
         // the original destination check rather than guessing or stripping slashes.
-        const text = plainText(content.slice(start!, end!));
+        const source = content.slice(start!, end!);
+        // GFM can exclude a closing ] while retaining its Markdown escape in
+        // the URL span. Complete that escape only within proven prose; parse
+        // it rather than stripping a slash, so actual backslashes stay unsafe.
+        const escapedClosingBracket = source.endsWith('\\') && content[end!] === ']'
+          && withinProse(start!, end! + 1) && !hasNonAmpersandEntity(source);
+        const decoded = plainText(source + (escapedClosingBracket ? ']' : ''));
+        // The supplied delimiter is outside GFM's destination, not a URL byte.
+        const text = escapedClosingBracket ? (decoded?.endsWith(']') ? decoded.slice(0, -1) : undefined) : decoded;
         if (text !== undefined) semantic = /^www\./iu.test(text) ? `http://${text}` : text;
       }
       add(semantic ?? node.url, node.position);

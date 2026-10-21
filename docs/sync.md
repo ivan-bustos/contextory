@@ -107,8 +107,9 @@ remain incomplete and non-auto-retryable, rather than interrupted or current.
 A fully covered run with only safety blocks reports `reason: "safety-blocked"`
 and exits zero with warnings. Limits, partial discovery, real failures, conflicts
 and unrelated reconciliation problems retain their nonzero exit behavior.
-Fix source content locally, then use explicit `--retry-failed`, or allow a newly
-discovered revision to trigger a new attempt. Unchanged resume does not repeatedly
+After reviewing/fixing source content or installing an applicable policy correction,
+use explicit `--retry-failed`, or allow a newly discovered revision to trigger a new
+attempt. Unchanged resume does not repeatedly
 fetch a blocked record or consume its retry budget. Runtime state is not reset.
 Authentication, network, filesystem and unknown errors are not downgraded.
 

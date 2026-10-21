@@ -12,6 +12,8 @@ import type { KnowledgeBundle, RecordKind } from './okf.js';
 import { assertSafeOutputContent, OutputError } from '../output/policy.js';
 import type { OutputContentRegion, OutputSafetyField } from '../output/policy.js';
 import { addPortableArchive } from '../retrieval/archive.js';
+import { unified } from 'unified';
+import remarkParse from 'remark-parse';
 
 export interface NormalizedExportOptions {
   /** Stable snapshot timestamp only used when a source has no usable creation/update time. */
@@ -40,16 +42,68 @@ const relativeLink = (from: string, to: string): string => posix.relative(posix.
 const object = (input: unknown): input is Record<string, unknown> => typeof input === 'object' && input !== null && !Array.isArray(input);
 const json = <T>(input: T): T => JSON.parse(canonicalJson(input)) as T;
 
-function assertNoCredentials(input: unknown): void {
+/** Only known source-text fields can distinguish prose from literal code/metadata. */
+function proseRanges(text: string, format: TextContent['format']): { ranges: Array<{ start: number; end: number }>; decoded: string } {
+  type Node = { type?: string; value?: string; position?: { start: { offset?: number }; end: { offset?: number } }; children?: Node[] };
+  const ranges: Array<{ start: number; end: number }> = [];
+  const visit = (node: Node): void => {
+    // Inline HTML separates tags from their text; do not classify that mixed
+    // container as ordinary prose or guess which tags enclose a given match.
+    if (node.children?.some(child => child.type === 'html')) return;
+    const start = node.position?.start.offset; const end = node.position?.end.offset;
+    if (node.type === 'text' && start !== undefined && end !== undefined) ranges.push({ start, end });
+    for (const child of node.children ?? []) visit(child);
+  };
+  const tree = unified().use(remarkParse).parse(text) as Node;
+  visit(tree);
+  const readable = (node: Node): string => node.value ?? (node.children ?? []).map(readable).join(node.type === 'root' ? '\n' : '');
+  // Plain source will be escaped on output, but still inspect Markdown-like
+  // spellings conservatively for disguised headers and encoded credentials.
+  return { ranges: format === 'plain' ? [{ start: 0, end: text.length }] : ranges, decoded: readable(tree) };
+}
+
+function explicitBasicHeader(text: string): boolean {
+  return /\bAuthorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?\s*Basic\s+[A-Za-z0-9+\/_=-]{8,}/i.test(text);
+}
+function encodedBasicCredentials(token: string): boolean { return Buffer.from(token, 'base64').includes(0x3a); }
+const ordinaryBasicWord = (token: string): boolean => /^[A-Za-z]+(?:-[A-Za-z]+)*$/.test(token);
+
+function assertNoCredentials(input: unknown, sourceTexts: ReadonlyMap<string, TextContent['format']>, path: readonly string[] = []): void {
   if (typeof input === 'string') {
-    if (/-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|\b(?:Bearer|Basic)\s+[A-Za-z0-9+\/_=-]{8,}/i.test(input)) throw new OutputError('unsafe-content', 'Export input contains authentication material; no source values are displayed.', 'credential-shaped-text', 'generated-document');
+    const format = sourceTexts.get(JSON.stringify(path));
+    const fail = (): never => { throw new OutputError('unsafe-content', 'Export input contains authentication material; no source values are displayed.', 'credential-shaped-text', 'generated-document'); };
+    if (/-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----/i.test(input) || explicitBasicHeader(input)) fail();
+    let prose: ReturnType<typeof proseRanges> | undefined;
+    for (const match of input.matchAll(/\b(Bearer|Basic)\s+([A-Za-z0-9+\/_=-]{8,})/gi)) {
+      if (match[1]!.toLowerCase() !== 'basic' || format === undefined) fail();
+      // Basic carries Base64 user:password, unlike opaque Bearer values. Keep a
+      // permissive decoder (including URL-safe/padding variants) so malformed
+      // encodings that still reveal a credential are never treated as prose.
+      if (encodedBasicCredentials(match[2]!) || !ordinaryBasicWord(match[2]!)) fail();
+      // Markdown escapes/entities can split a real Base64 token before its
+      // encoded colon. Check the complete decoded token, not just a raw prefix.
+      // Inline formatting must not disguise an explicit Authorization header.
+      if (!prose) {
+        prose = proseRanges(input, format!);
+        if (explicitBasicHeader(prose.decoded)) fail();
+        for (const semantic of prose.decoded.matchAll(/\bBasic\s+([A-Za-z0-9+\/_=-]{8,})/gi)) {
+          if (encodedBasicCredentials(semantic[1]!) || !ordinaryBasicWord(semantic[1]!)) fail();
+        }
+      }
+      if (!prose.ranges.some(range => match.index >= range.start && match.index + match[0].length <= range.end)) fail();
+      // Only ordinary alphabetic/hyphenated prose words can get this exception;
+      // mixed/numeric/padded tokens do not get a prose exemption.
+      // A prose noun such as "Basic authentication" is not an auth payload.
+      // Literal code, HTML, link destinations and arbitrary metadata never get
+      // this exception, nor do key signatures or later output-policy checks.
+    }
     return;
   }
-  if (Array.isArray(input)) { for (const child of input) assertNoCredentials(child); return; }
+  if (Array.isArray(input)) { for (const [index, child] of input.entries()) assertNoCredentials(child, sourceTexts, [...path, String(index)]); return; }
   if (!object(input)) return;
   for (const [key, child] of Object.entries(input)) {
     if (/^(?:password|passwd|client[_-]?secret|access[_-]?token|refresh[_-]?token|api[_-]?key|authorization|cookie|set-cookie)$/i.test(key)) throw new OutputError('unsafe-content', 'Export input contains a credential field; no source values are displayed.', 'credential-shaped-text', 'generated-document');
-    assertNoCredentials(child);
+    assertNoCredentials(child, sourceTexts, [...path, key]);
   }
 }
 function sourceLinks(urls: readonly SourceUrl[]): SourceUrl[] {
@@ -141,7 +195,13 @@ export function renderNormalizedBundle(tickets: readonly NormalizedTicket[], opt
   const records: ExportedTicket[] = [];
   for (const ticket of tickets) {
     assertNormalizedTicket(ticket);
-    try { assertNoCredentials(ticket); } catch (error) { throw withTicketContext(error, value(ticket.displayKey)); }
+    const sourceTexts = new Map<string, TextContent['format']>();
+    const textField = (field: Field<TextContent>, path: string[]): void => {
+      const text = value(field); if (text) sourceTexts.set(JSON.stringify([...path, 'value', 'text']), text.format);
+    };
+    textField(ticket.description, ['description']); textField(ticket.acceptanceCriteria, ['acceptanceCriteria']);
+    entries(ticket.comments).forEach((comment, index) => textField(comment.body, ['comments', 'items', String(index), 'body']));
+    try { assertNoCredentials(ticket, sourceTexts); } catch (error) { throw withTicketContext(error, value(ticket.displayKey)); }
     const key = sourceIdentityKey(ticket.identity);
     if (inventory.has(key)) throw new Error('Duplicate immutable ticket identity in export snapshot.');
     inventory.set(key, ticket);
