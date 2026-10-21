@@ -33,5 +33,5 @@ globalThis.fetch = async (input, options = {}) => {
   assert.ok(match, 'Unexpected HTTP operation in packed Jira smoke');
   const id = match[1];
   if (String(url.searchParams.get('fields')).includes('parent')) return response({ id, fields: { parent: null, subtasks: [], issuelinks: [] } });
-  return response({ id, key: `DEMO-${id}`, fields: { summary: `Packed synthetic requirement ${id}`, description: 'Bounded export via the installed CLI.', created: '2026-10-01T00:00:00Z', updated: '2026-10-01T00:00:00Z', status: { id: '1', name: 'Open' }, project: { id: '10', key: 'DEMO', name: 'Synthetic project' }, attachment: [] } });
+  return response({ id, key: `DEMO-${id}`, fields: { summary: `Packed synthetic requirement ${id}`, description: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Bounded export reference: https://example.invalid/path' }] }] }, created: '2026-10-01T00:00:00Z', updated: '2026-10-01T00:00:00Z', status: { id: '1', name: 'Open' }, project: { id: '10', key: 'DEMO', name: 'Synthetic project' }, attachment: [] } });
 };

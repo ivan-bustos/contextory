@@ -9,6 +9,7 @@ import type { RelationshipInventoryEntry } from '../core/relationships.js';
 import { conceptPath, exportConcept, OKF_VERSION, parseConcept, serializeConcept, validateBundle } from './okf.js';
 import type { KnowledgeBundle, RecordKind } from './okf.js';
 import { assertSafeOutputContent } from '../output/policy.js';
+import type { OutputContentRegion, OutputSafetyField } from '../output/policy.js';
 import { addPortableArchive } from '../retrieval/archive.js';
 
 export interface NormalizedExportOptions {
@@ -84,6 +85,16 @@ function passageSections(parts: readonly string[], body: string): Array<{ sectio
   }
   return sections;
 }
+/** Map only exporter-owned section ranges, never source-authored headings or filenames. */
+function safetyRegions(content: string, body: string, sections: ReturnType<typeof passageSections>): OutputContentRegion[] {
+  if (!content.endsWith(body)) return [];
+  const fields: Readonly<Record<string, OutputSafetyField>> = { Description: 'description', 'Acceptance criteria': 'acceptance-criteria', Comment: 'comment' };
+  const bytes = Buffer.from(body, 'utf8'); const offset = content.length - body.length;
+  return sections.flatMap(section => Object.hasOwn(fields, section.section) ? [{
+    field: fields[section.section]!, start: offset + bytes.subarray(0, section.startByte).toString('utf8').length,
+    end: offset + bytes.subarray(0, section.endByte).toString('utf8').length,
+  }] : []);
+}
 function collectionSummary(collection: Collection<unknown>): Record<string, unknown> {
   return 'items' in collection
     ? { state: collection.state, count: collection.items.length, ...('diagnostics' in collection ? { diagnostics: collection.diagnostics } : {}) }
@@ -123,6 +134,7 @@ function citations(urls: SourceUrl[]): { resource?: string; sources: Array<{ id:
 export function renderNormalizedBundle(tickets: readonly NormalizedTicket[], options: NormalizedExportOptions): NormalizedBundle {
   if (!isTimestamp(options.snapshotAt)) throw new Error('A stable ISO snapshotAt with an explicit offset is required.');
   const files: KnowledgeBundle = {};
+  const regions = new Map<string, readonly OutputContentRegion[]>();
   const inventory = new Map<string, NormalizedTicket>();
   const records: ExportedTicket[] = [];
   for (const ticket of tickets) {
@@ -140,9 +152,9 @@ export function renderNormalizedBundle(tickets: readonly NormalizedTicket[], opt
     ...(options.externalTargets ?? []),
   ]);
   const sorted = [...tickets].sort((a, b) => compare(sourceIdentityKey(a.identity), sourceIdentityKey(b.identity)));
-  function add(path: string, content: string): void {
+  function add(path: string, content: string, fields: readonly OutputContentRegion[] = []): void {
     if (Object.hasOwn(files, path)) throw new Error('Export identities or navigation paths collide.');
-    files[path] = content;
+    files[path] = content; regions.set(path, fields);
   }
   const sources = new Map<string, { label: string; path: string; projects: Map<string, { label: string; path: string; tickets: Array<{ label: string; path: string }> }> }>();
   for (const ticket of sorted) {
@@ -201,8 +213,10 @@ export function renderNormalizedBundle(tickets: readonly NormalizedTicket[], opt
     extension.coverage = json({ comments: collectionSummary(ticket.comments), relationships: collectionSummary(ticket.relationships), attachments: collectionSummary(ticket.attachments) });
     extension.attachments = json(attachments);
     extension.relations = json(relations);
-    extension.passage_sections = passageSections(body, concept.body);
-    add(document.path, serializeConcept(concept));
+    const sections = passageSections(body, concept.body);
+    extension.passage_sections = sections;
+    const serialized = serializeConcept(concept);
+    add(document.path, serialized, safetyRegions(serialized, concept.body, sections));
     for (const comment of comments) {
       const identity = commentIdentity(comment);
       const path = conceptPath(identity);
@@ -211,8 +225,10 @@ export function renderNormalizedBundle(tickets: readonly NormalizedTicket[], opt
       const record = exportConcept({ identity, kind: 'comment', title: `${label} / comment ${comment.immutableId}`, body: commentBody.join('\n\n'), ...(cited.resource ? { resource: cited.resource } : {}), sources: cited.sources, vendorMetadata: json(comment.vendorMetadata) }, { at: generatedAt(comment.updatedAt, comment.createdAt, options.snapshotAt), ...(options.by ? { by: options.by } : {}) });
       const parsed = parseConcept(record.content);
       Object.assign(parsed.metadata.x_contextory as object, { origin: 'imported-source', ticket: comment.ticket, source_comment_id: comment.immutableId, author: comment.author, created_at: comment.createdAt, updated_at: comment.updatedAt, body_state: comment.body.state, evidence: stableEvidence(comment.evidence), relations: [{ kind: 'comment-of', target: relativeLink(path, ticketPath) }] });
-      (parsed.metadata.x_contextory as Record<string, unknown>).passage_sections = passageSections(commentBody, parsed.body);
-      add(record.path, serializeConcept({ ...parsed, metadata: json(parsed.metadata) }));
+      const sections = passageSections(commentBody, parsed.body);
+      (parsed.metadata.x_contextory as Record<string, unknown>).passage_sections = sections;
+      const serialized = serializeConcept({ ...parsed, metadata: json(parsed.metadata) });
+      add(record.path, serialized, safetyRegions(serialized, parsed.body, sections));
     }
     // Includes all child comments, so comment edits change the ticket export checkpoint hash.
     const managed = Object.fromEntries([ticketPath, ...comments.map(comment => conceptPath(commentIdentity(comment)))].sort(compare).map(path => [path, files[path]!]));
@@ -224,7 +240,7 @@ export function renderNormalizedBundle(tickets: readonly NormalizedTicket[], opt
     for (const project of projects) add(project.path, `# ${escape(project.label)}\n\n[Source index](${relativeLink(project.path, source.path)})\n\n${project.tickets.sort((a, b) => compare(a.path, b.path)).map(ticket => `- [${escape(ticket.label)}](${relativeLink(project.path, ticket.path)})`).join('\n')}\n`);
   }
   add('index.md', `---\nokf_version: "${OKF_VERSION}"\n---\n\n# Contextory knowledge bundle\n\nImported source facts with explicit retrieval coverage. Human notes are maintained separately from managed output.\n\n${[...sources.values()].sort((a, b) => compare(a.path, b.path)).map(source => `- [${escape(source.label)}](${source.path})`).join('\n')}\n`);
-  for (const [path, content] of Object.entries(files)) assertSafeOutputContent(content, path);
+  for (const [path, content] of Object.entries(files)) assertSafeOutputContent(content, path, regions.get(path));
   const validation = validateBundle(files, { profile: true });
   if (!validation.valid || validation.diagnostics.length) throw new Error('Generated bundle failed profile or link validation; no source values are displayed.');
   return { files: addPortableArchive(files), tickets: records };
