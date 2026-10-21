@@ -28,7 +28,7 @@ globalThis.fetch = async (input, options = {}) => {
     return response({ issues: all.slice(offset, end).map(id => ({ id, fields: { updated: '2026-10-01T00:00:00Z' } })), isLast: end === all.length, ...(end < all.length ? { nextPageToken: String(end) } : {}) });
   }
   assert.equal(options.method, 'GET');
-  if (/^\/rest\/api\/3\/issue\/[12]\/comment$/.test(path)) return response({ startAt: 0, total: 1, comments: [{ id: '900', body: 'Synthetic comment evidence.', created: '2026-10-01T00:00:00Z' }] });
+  if (/^\/rest\/api\/3\/issue\/[12]\/comment$/.test(path)) return response({ startAt: 0, total: 1, comments: [{ id: '900', body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Synthetic comment evidence. ' }, { type: 'inlineCard', attrs: { url: 'https://example.invalid/comment' } }, { type: 'text', text: ' ' }, { type: 'text', text: 'https://example.invalid/formatted', marks: [{ type: 'strong' }] }] }] }, created: '2026-10-01T00:00:00Z' }] });
   const match = /^\/rest\/api\/3\/issue\/([12])$/.exec(path);
   assert.ok(match, 'Unexpected HTTP operation in packed Jira smoke');
   const id = match[1];
