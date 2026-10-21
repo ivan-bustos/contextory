@@ -3,10 +3,14 @@ import { validateConfig } from '../config/schema.js';
 import type { ContextoryConfig } from '../config/index.js';
 import { contentHash, isTimestamp } from '../core/evidence.js';
 import { sourceIdentityKey } from '../core/model.js';
+import { safeTicketKey, ticketForError, withTicketContext } from '../core/ticket-diagnostic.js';
 import type { NormalizedTicket } from '../core/model.js';
 import { assertNormalizedTicket } from '../core/validation.js';
 import { normalizedRelevantContentHash } from '../core/relevant-content.js';
-import { renderNormalizedBundle } from '../export/normalized.js';
+import { commentIdentity, renderNormalizedBundle } from '../export/normalized.js';
+import { conceptPath, validateBundle } from '../export/okf.js';
+import type { KnowledgeBundle } from '../export/okf.js';
+import { addPortableArchive } from '../retrieval/archive.js';
 import { RecoverableOutputWriter, OutputError } from '../output/index.js';
 import type { OutputWriterOptions } from '../output/index.js';
 import { RunStateStore, recoverAbandonedRunLocks, StateError } from '../state/index.js';
@@ -18,6 +22,7 @@ import { clearPause, digest, newControl, pauseRequested, readControl, saveContro
 import type { RunControl } from './storage.js';
 import { progress } from './status.js';
 import type { SyncProgress, SyncReason } from './status.js';
+import type { SyncActivity, SyncActivityFailureCode, SyncActivityPhase } from './activity.js';
 
 export interface SyncOptions {
   readonly root: string;
@@ -33,6 +38,7 @@ export interface SyncOptions {
   readonly signal?: AbortSignal;
   readonly now?: () => string;
   readonly onProgress?: (progress: SyncProgress) => void;
+  readonly onActivity?: (activity: SyncActivity) => void;
   readonly outputFault?: OutputWriterOptions['fault'];
 }
 function discovery(ticket: NormalizedTicket): Discovery {
@@ -48,8 +54,24 @@ async function bounded<T>(operation: () => Promise<T>, signal: AbortSignal): Pro
   try { return await Promise.race([operation(), stop]); }
   finally { if (abort) signal.removeEventListener('abort', abort); }
 }
+/** Only exporter-owned, typed safety policy rejections may become warnings. */
+function safetyFailure(error: unknown): Pick<SyncActivity, 'reason' | 'field'> | undefined {
+  if (!(error instanceof OutputError)) return undefined;
+  const own = (key: string): unknown => Object.getOwnPropertyDescriptor(error, key)?.value;
+  if (own('code') !== 'unsafe-content') return undefined;
+  const reason = own('reason'); const field = own('field');
+  if (reason !== 'invalid-text' && reason !== 'credential-shaped-text' && reason !== 'unsafe-link') return undefined;
+  if (field !== 'generated-document' && field !== 'description' && field !== 'acceptance-criteria' && field !== 'comment') return undefined;
+  return { reason, field };
+}
 /** Sequential, bounded work with a durable queue and verified per-item output receipts. */
 export async function runSync(options: SyncOptions): Promise<SyncProgress> {
+  const activity = (phase: SyncActivityPhase, key?: unknown, failureCode?: SyncActivityFailureCode, safety?: Pick<SyncActivity, 'reason' | 'field'>): void => {
+    const ticket = safeTicketKey(key);
+    const code = failureCode !== undefined && ['retrieval-failed', 'rate-limited', 'access-denied', 'export-failed', 'interrupted'].includes(failureCode) ? failureCode : undefined;
+    options.onActivity?.({ phase, ...(ticket === undefined ? {} : { ticket }), ...(code === undefined ? {} : { failureCode: code }), ...safety });
+  };
+  activity('recovering');
   const config = validateConfig({ ...options.config, limits: { ...options.config.limits, ...options.limits } });
   if (options.source.id !== config.source.connector || options.source.instance !== config.source.instance) throw new StateError('source-mismatch', 'The injected source does not match the configured source identity.');
   let maxAttempts = options.retry?.maxAttempts ?? 3; let delay = options.retry?.delaySeconds ?? 30;
@@ -95,7 +117,7 @@ export async function runSync(options: SyncOptions): Promise<SyncProgress> {
     // Never rediscover over the metadata needed to finish an interrupted transaction.
     const recovered = writer.recover();
     if (recovered?.status === 'conflict') { update({ ...control, conflicts: recovered.conflicts.length }); return emit('conflicts'); }
-    if (recovered?.receipt) store.commitExport(recovered.receipt);
+    if (recovered?.receipt) { store.commitExport(recovered.receipt); activity('committed'); }
     update({ ...control, conflicts: 0 });
     if (options.retryFailed) store.requeue(store.snapshot().records.filter(record => record.status === 'failed').map(record => record.identity));
     reconciliation = new ReconciliationManager({ root: store.root, config, store, now });
@@ -107,15 +129,38 @@ export async function runSync(options: SyncOptions): Promise<SyncProgress> {
       const staged = control.staged[digest(sourceIdentityKey(record.identity))];
       return staged?.version === retryVersion(record) ? staged : undefined;
     };
+    const pinned = new Map<string, KnowledgeBundle>();
+    const pinBlocked = (record: StateRecord): KnowledgeBundle => {
+      const key = sourceIdentityKey(record.identity);
+      if (pinned.has(key)) return pinned.get(key)!;
+      if (!record.lastSuccessful || !cache.has(record.identity, record.lastSuccessful.contentHash)) return {};
+      const previous = cache.get(record.identity, record.lastSuccessful.contentHash);
+      const comments = 'items' in previous.comments ? previous.comments.items : [];
+      try {
+        const files = writer.captureVerified([conceptPath(previous.identity), ...comments.map(comment => conceptPath(commentIdentity(comment)))]);
+        pinned.set(key, files); return files;
+      } catch (error) { throw withTicketContext(error, record.sourceKey); }
+    };
     const flushStaged = (): boolean => {
       const records = store.snapshot().records; const stagedRecords = records.filter(record => stagedFor(record));
       if (!stagedRecords.length) return true;
       if (records.some(record => record.identity.connector === config.source.connector && record.identity.instance === config.source.instance && record.lastSuccessful && !stagedFor(record) && !cache.has(record.identity, record.lastSuccessful.contentHash))) return true;
+      activity('validating');
       const inventory = records.filter(record => stagedFor(record) || record.lastSuccessful && cache.has(record.identity, record.lastSuccessful.contentHash))
         .map(record => cache.get(record.identity, stagedFor(record)?.contentHash ?? record.lastSuccessful!.contentHash));
       const rendered = renderNormalizedBundle(inventory, { snapshotAt: control.snapshotAt });
+      const preserved = Object.assign({}, ...records.filter(record => record.retry.failure?.code === 'safety-blocked' && !stagedFor(record)).map(pinBlocked)) as KnowledgeBundle;
+      let files = rendered.files;
+      if (Object.keys(preserved).length) {
+        const markdown = Object.fromEntries(Object.entries(files).filter(([path]) => path.endsWith('.md')));
+        Object.assign(markdown, preserved);
+        const validation = validateBundle(markdown, { profile: true });
+        if (!validation.valid || validation.diagnostics.length) throw new OutputError('invalid-export', 'Preserved output could not be included in a valid portable bundle.');
+        files = addPortableArchive(markdown);
+      }
       const paths = new Map(rendered.tickets.map(record => [sourceIdentityKey(record.identity), record.outputPath]));
-      const result = writer.write(rendered.files, { records: stagedRecords.map(record => ({ identity: record.identity, ...(record.sourceKey === undefined ? {} : { sourceKey: record.sourceKey }), ...(record.sourceUpdatedAt === undefined ? {} : { sourceUpdatedAt: record.sourceUpdatedAt }), contentHash: stagedFor(record)!.contentHash, outputPath: posix.join(config.output.generated, paths.get(sourceIdentityKey(record.identity))!) })), exportedAt: now() });
+      activity('exporting');
+      const result = writer.write(files, { records: stagedRecords.map(record => ({ identity: record.identity, ...(record.sourceKey === undefined ? {} : { sourceKey: record.sourceKey }), ...(record.sourceUpdatedAt === undefined ? {} : { sourceUpdatedAt: record.sourceUpdatedAt }), contentHash: stagedFor(record)!.contentHash, outputPath: posix.join(config.output.generated, paths.get(sourceIdentityKey(record.identity))!) })), exportedAt: now() });
       if (result.status === 'conflict') {
         for (const record of stagedRecords) if (record.processing === 'in-progress') store.fail(record.identity, { code: 'export-failed', retryable: true });
         update({ ...control, conflicts: result.conflicts.length }); return false;
@@ -124,7 +169,9 @@ export async function runSync(options: SyncOptions): Promise<SyncProgress> {
       store.commitExport(result.receipt);
       const staged = { ...control.staged }; const retries = { ...control.retries };
       for (const record of stagedRecords) { const key = digest(sourceIdentityKey(record.identity)); delete staged[key]; delete retries[key]; }
-      update({ ...control, staged, retries }); return true;
+      update({ ...control, staged, retries });
+      for (const record of stagedRecords) activity('committed', record.sourceKey);
+      return true;
     };
     if (paused()) { update({ ...control, paused: true }); return emit('paused'); }
     if (expired()) return emit('time-limit');
@@ -150,13 +197,16 @@ export async function runSync(options: SyncOptions): Promise<SyncProgress> {
       if (!queue.length && !control.discoveryComplete) {
         let page;
         try {
+          activity('discovering');
           page = await bounded(() => options.source.discover({ pageSize: batchSize, ...(control.cursor ? { pageCursor: control.cursor } : {}), ...(control.checkpoint === undefined ? {} : { checkpoint: control.checkpoint }), forceFull: control.forceFull, signal }), signal);
           if (!Array.isArray(page.items) || page.items.length > batchSize || (page.nextCursor !== null && (typeof page.nextCursor !== 'string' || !page.nextCursor || page.nextCursor.length > 3000000))
             || page.items.some(item => item.identity.connector !== options.source.id || item.identity.instance !== options.source.instance)
             || page.complete !== undefined && typeof page.complete !== 'boolean' || page.checkpoint !== undefined && (typeof page.checkpoint !== 'string' || !page.checkpoint || page.checkpoint.length > 65536)
             || page.discoveryMode !== undefined && !['full', 'incremental'].includes(page.discoveryMode)) throw new SyncSourceError('retrieval-failed', false);
           if (page.nextCursor && control.cursorHashes.includes(digest(page.nextCursor))) throw new SyncSourceError('retrieval-failed', false);
-        } catch {
+        } catch (error) {
+          const code = signal.aborted ? 'interrupted' : error instanceof SyncSourceError ? error.code : 'retrieval-failed';
+          activity('failed', undefined, code);
           reason = paused() ? 'paused' : expired() ? 'time-limit' : 'source-unavailable'; break;
         }
         const mode = page.discoveryMode ?? options.source.discoveryMode ?? 'full';
@@ -189,9 +239,23 @@ export async function runSync(options: SyncOptions): Promise<SyncProgress> {
         update({ ...control, retries: { ...control.retries, [retryKey]: { version: retryVersion(queued), attempts } } });
         store.beginAttempt(queued.identity); attempted.add(key); processed++;
         let stage: 'retrieval-failed' | 'export-failed' = 'retrieval-failed';
+        let ticketKey = safeTicketKey(queued.sourceKey);
+        let attributeFailure = true;
         try {
-          const ticket = await bounded(() => options.source.read(queued.identity, { signal }), signal);
+          activity('reading-ticket', ticketKey);
+          let reading = true;
+          let ticket: NormalizedTicket;
+          try {
+            ticket = await bounded(() => options.source.read(queued.identity, { signal, onActivity: value => {
+              if (!reading || signal.aborted || !['reading-ticket', 'reading-comments', 'reading-relationships'].includes(value.phase)) return;
+              ticketKey = safeTicketKey(value.ticket) ?? ticketKey;
+              activity(value.phase, ticketKey);
+            } }), signal);
+          } finally { reading = false; }
+          activity('validating', ticketKey);
           assertNormalizedTicket(ticket);
+          const detailKey = safeTicketKey('value' in ticket.displayKey ? ticket.displayKey.value : undefined);
+          if (detailKey !== undefined && detailKey !== ticketKey) { ticketKey = detailKey; activity('validating', ticketKey); }
           if (sourceIdentityKey(ticket.identity) !== key) throw new SyncSourceError('retrieval-failed', false);
           signal.throwIfAborted();
           const observed = discovery(ticket); store.discover([observed]);
@@ -199,19 +263,37 @@ export async function runSync(options: SyncOptions): Promise<SyncProgress> {
           stage = 'export-failed';
           // Validate a candidate in isolation before writing its private cache. A
           // legacy baseline hydration can defer the full transaction across runs.
-          renderNormalizedBundle([ticket], { snapshotAt: control.snapshotAt });
+          attributeFailure = false;
+          try { renderNormalizedBundle([ticket], { snapshotAt: control.snapshotAt }); }
+          catch (error) {
+            const safety = safetyFailure(error);
+            if (!safety) throw error;
+            // Reject only this isolated candidate before cache or output changes.
+            // An older verified snapshot remains available to subsequent siblings.
+            pinBlocked(queued);
+            store.fail(queued.identity, { code: 'safety-blocked', retryable: false });
+            activity('safety-blocked', ticketForError(error) ?? ticketKey, undefined, safety);
+            emit('ready');
+            continue;
+          }
+          attributeFailure = true;
           cache.put(ticket);
           update({ ...control, staged: { ...control.staged, [retryKey]: { contentHash: observed.contentHash!, version: retryVersion(observed) } } });
+          attributeFailure = false;
           if (!flushStaged()) { reason = 'conflicts'; break; }
+          if (control.staged[retryKey]) activity('staged', ticketKey);
         } catch (error) {
           // Uncertain local writes poison the lease or leave a journal. Stop, preserve,
           // then reopen/recover; do not pretend another item can safely write over it.
+          if (attributeFailure) withTicketContext(error, ticketKey);
           if (error instanceof StateError || error instanceof OutputError) throw error;
           if (error instanceof SyncSourceError && error.code === 'access-denied' && reconciliation.candidates().some(candidate => sourceIdentityKey(candidate.identity) === key)) reconciliation.recordMissingEvidence(queued.identity, 'source-reported-inaccessible');
           const interrupted = signal.aborted;
           const retryable = interrupted || !(error instanceof SyncSourceError) || error.retryable;
-          store.fail(queued.identity, { code: interrupted ? 'interrupted' : error instanceof SyncSourceError ? error.code : stage, retryable,
+          const failureCode = interrupted ? 'interrupted' : error instanceof SyncSourceError ? error.code : stage;
+          store.fail(queued.identity, { code: failureCode, retryable,
             ...(retryable && !interrupted ? { nextRetryAt: new Date(Date.parse(now()) + delay * 1000).toISOString() } : {}) });
+          activity('failed', ticketForError(error) ?? (attributeFailure ? ticketKey : undefined), failureCode);
           if (interrupted) { reason = paused() ? 'paused' : 'time-limit'; break; }
         }
         emit('ready');
@@ -222,6 +304,13 @@ export async function runSync(options: SyncOptions): Promise<SyncProgress> {
     }
     if (reason === 'paused') update({ ...control, paused: true });
     if (reason === 'limits' && control.discoveryComplete) reason = !control.coverageComplete ? 'partial-discovery' : store.unfinished().some(record => record.identity.connector === config.source.connector && record.identity.instance === config.source.instance) ? 'failures' : 'complete';
+    if (reason === 'failures' && control.discoveryComplete && control.coverageComplete && !control.paused && !control.conflicts) {
+      const unfinished = store.unfinished().filter(record => record.identity.connector === config.source.connector && record.identity.instance === config.source.instance);
+      const blocked = new Set(unfinished.filter(record => record.status === 'failed' && record.retry.failure?.code === 'safety-blocked').map(record => sourceIdentityKey(record.identity)));
+      const summary = reconciliation.summary();
+      if (blocked.size > 0 && blocked.size === unfinished.length && summary.coverage === 'complete' && !summary.missingCandidates && !summary.conflicts && !summary.scopeChanged
+        && reconciliation.findings().every(finding => finding.reason === 'unfinished' && blocked.has(sourceIdentityKey(finding.identity)))) reason = 'safety-blocked';
+    }
     return emit(reason);
   } finally { clearTimeout(timer); store.close(); }
 }

@@ -54,7 +54,7 @@ try {
   if (exact.state !== 'resolved' || exact.passage.reference.documentDigest !== reference.documentDigest) throw new Error('Packed evidence did not resolve the exact archived version');
   if (files.some(path => /oauth-(?:grant|session)/.test(path))) throw new Error('Obsolete OAuth runtime is packaged');
   const jira = join(temporary, 'jira-workspace'); mkdirSync(jira);
-  const env = { ...process.env, CONTEXTORY_JIRA_EMAIL: 'packed-user@example.invalid', CONTEXTORY_JIRA_API_TOKEN: 'packed-token-sentinel', CTY_PACK_FAILURE: '',
+  const env = { ...process.env, CONTEXTORY_JIRA_EMAIL: 'packed-user@example.invalid', CONTEXTORY_JIRA_API_TOKEN: 'packed-token-sentinel', CTY_PACK_FAILURE: '', CTY_PACK_UNSAFE_COMMENT: '',
     NODE_OPTIONS: `--import=${pathToFileURL(resolve('scripts/jira-pack-fixture.mjs')).href}` };
   const jiraRun = (args, expectedStatus = 0, environment = env) => run([...common, ...args], jira, expectedStatus, environment);
   const initialized = jiraRun(['init', '--connector', 'jira-cloud', '--instance', 'packed-cloud', '--site-url', 'https://packed-fixture.atlassian.net', '--project', 'DEMO', '--output', 'knowledge', '--batch-size', '1']);
@@ -101,6 +101,23 @@ try {
   if (containsSecret(missingCustom.stdout + missingCustom.stderr)) throw new Error('Packed Jira custom failure exposed credentials');
   scan(jira);
 
+  const blockedWorkspace = join(temporary, 'jira-safety-warning'); mkdirSync(blockedWorkspace);
+  run([...common, 'init', '--connector', 'jira-cloud', '--instance', 'packed-cloud', '--site-url', 'https://packed-fixture.atlassian.net', '--project', 'DEMO', '--output', 'knowledge'], blockedWorkspace, 0, env);
+  const blocked = spawnSync(process.execPath, [npmCli, ...common, 'sync', '--json'], { cwd: blockedWorkspace, encoding: 'utf8', env: { ...env, CTY_PACK_UNSAFE_COMMENT: '1' } });
+  if (blocked.status !== 0) throw new Error('Packed safety-only warnings did not exit successfully');
+  const blockedSummary = JSON.parse(blocked.stdout);
+  if (blockedSummary.status !== 'incomplete' || blockedSummary.reason !== 'safety-blocked' || blockedSummary.safetyBlocked !== 1 || blockedSummary.counts.current !== 1) throw new Error('Packed safety warning falsely reported complete coverage or failed to continue');
+  if (!/Warning \[safety-blocked\]\. Ticket DEMO-1\./.test(blocked.stderr) || !/Field: comment\./.test(blocked.stderr) || !/reading comments/.test(blocked.stderr)) throw new Error('Packed stderr lacks ticket-aware comment progress and warning');
+  if (containsSecret(blocked.stdout + blocked.stderr) || /blocked-private-marker|blocked\.invalid/.test(blocked.stdout + blocked.stderr)) throw new Error('Packed warning exposed source content');
+  const inspectBlocked = directory => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) inspectBlocked(path);
+      else if (/blocked-private-marker|blocked\.invalid/.test(readFileSync(path, 'utf8'))) throw new Error('Packed safety block persisted unsafe content');
+    }
+  };
+  inspectBlocked(blockedWorkspace); scan(blockedWorkspace);
+
   const jiraBundle = {}; const collectJira = (directory, prefix = '') => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const name = prefix ? `${prefix}/${entry.name}` : entry.name;
@@ -111,5 +128,5 @@ try {
   collectJira(join(jira, 'knowledge/generated'));
   const jiraValidation = validateBundle(jiraBundle, { profile: true });
   if (!jiraValidation.valid || jiraValidation.diagnostics.length) throw new Error('Packed Jira export failed bundle validation');
-  console.log(`Verified local npx-compatible tarball: ${files.length} allowlisted files; help/version and clean init, bounded sync, resume, status/export exact local retrieval/evidence and mocked Jira full/repeat/resume passed.`);
+  console.log(`Verified local npx-compatible tarball: ${files.length} allowlisted files; help/version and clean init, bounded sync, resume, status/export exact local retrieval/evidence and mocked Jira full/repeat/resume and ticket-aware comment safety warnings passed.`);
 } finally { rmSync(temporary, { recursive: true, force: true }); }

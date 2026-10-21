@@ -1,5 +1,6 @@
 import type { NormalizedTicket, SourceIdentity } from '../core/model.js';
 import type { Discovery } from '../state/index.js';
+import type { SyncReadActivity } from './activity.js';
 
 /** Adapter-owned cursors are private and opaque to the scheduler. */
 export interface SyncDiscoveryPage {
@@ -15,7 +16,7 @@ export interface SyncSource {
   readonly instance: string;
   readonly discoveryMode?: 'full' | 'incremental';
   discover(request: { readonly pageCursor?: string; readonly pageSize: number; readonly checkpoint?: string; readonly forceFull?: boolean; readonly signal?: AbortSignal }): Promise<SyncDiscoveryPage>;
-  read(identity: SourceIdentity, request: { readonly signal?: AbortSignal }): Promise<NormalizedTicket>;
+  read(identity: SourceIdentity, request: { readonly signal?: AbortSignal; readonly onActivity?: (activity: SyncReadActivity) => void }): Promise<NormalizedTicket>;
 }
 export class SyncSourceError extends Error {
   constructor(readonly code: 'retrieval-failed' | 'rate-limited' | 'access-denied', readonly retryable = true) {

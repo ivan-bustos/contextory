@@ -253,4 +253,42 @@ test('object-prototype filename spellings are written as ordinary distinct files
   assert.equal(writer().write(bundle, { records: [], exportedAt: at }).status, 'written');
   for (const [path, content] of Object.entries(bundle)) assert.equal(readFileSync(join(output, path), 'utf8'), content);
   assert.equal(writer().write(bundle, { records: [], exportedAt: at }).status, 'unchanged');
+  assert.deepEqual(writer().captureVerified(Object.keys(bundle)), bundle);
+}));
+
+test('verified capture returns only requested manifest-owned bytes without changing output', () => fixture(context => {
+  const { writer, record, output, runtime } = context;
+  writer().write({ 'one.md': 'published one', 'nested/two.md': 'published two' }, options(record()));
+  const manifest = readFileSync(join(runtime, 'manifest.json'), 'utf8');
+  const captured = writer().captureVerified(['nested/two.md', 'one.md']);
+  assert.deepEqual(captured, { 'nested/two.md': 'published two', 'one.md': 'published one' });
+  captured['one.md'] = 'local copy only';
+  assert.equal(readFileSync(join(output, 'one.md'), 'utf8'), 'published one');
+  assert.equal(readFileSync(join(runtime, 'manifest.json'), 'utf8'), manifest);
+  assert.deepEqual(writer().captureVerified(['nested/two.md']), { 'nested/two.md': 'published two' });
+}));
+
+test('verified capture rejects modified, missing, unowned and unsafe-path content', () => fixture(context => {
+  const { writer, record, output } = context;
+  writer().write({ 'one.md': 'published' }, options(record()));
+  writeFileSync(join(output, 'unowned.md'), 'published');
+  assert.throws(() => writer().captureVerified(['unowned.md']), error => error instanceof OutputError && error.code === 'invalid-state');
+  writeFileSync(join(output, 'one.md'), 'human edit');
+  assert.throws(() => writer().captureVerified(['one.md']), error => error instanceof OutputError && error.code === 'concurrent-change');
+  assert.equal(readFileSync(join(output, 'one.md'), 'utf8'), 'human edit');
+  rmSync(join(output, 'one.md'));
+  assert.throws(() => writer().captureVerified(['one.md']), error => error instanceof OutputError && error.code === 'concurrent-change');
+  assert.throws(() => writer().captureVerified(['../private']), error => error instanceof OutputError && error.code === 'unsafe-path');
+  assert.equal(readFileSync(join(output, 'unowned.md'), 'utf8'), 'published');
+}));
+
+test('verified capture requires a live lease, owned manifest and recovered transaction', () => fixture(context => {
+  const { writer, record } = context;
+  assert.throws(() => writer().captureVerified(['one.md']), error => error instanceof OutputError && error.code === 'invalid-state');
+  writer().write({ 'one.md': 'published' }, options(record()));
+  assert.throws(() => writer(point => { if (point === 'after-journal') throw new Error('synthetic interruption'); }).write({ 'one.md': 'changed' }, options(record('b'.repeat(64)))));
+  assert.throws(() => writer().captureVerified(['one.md']), error => error instanceof OutputError && error.code === 'recovery-required');
+  writer().recover();
+  const active = writer(); context.close();
+  assert.throws(() => active.captureVerified(['one.md']));
 }));

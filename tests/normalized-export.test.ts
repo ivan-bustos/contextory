@@ -174,3 +174,28 @@ test('credential URL screening covers evidence, imported Markdown and encoded qu
     ]) assert.throws(() => renderNormalizedBundle([record], exportOptions), error => error instanceof Error && !error.message.includes('PRIVATE_TEST_MARKER'));
   }
 });
+
+test('safe ticket context identifies concept and comment policy failures, never shared indexes', async () => {
+  const { ticketForError } = await import('../src/core/ticket-diagnostic.js');
+  const { OutputError } = await import('../src/output/index.js');
+  const records = fixture(); const first = records[0]!; const second = records[1]!;
+  assert.ok('items' in first.comments);
+  const badDescription = { ...second, description: available({ format: 'markdown' as const, text: '[Unsafe](file:///PRIVATE_TEST_MARKER)' }) };
+  const badComment = { ...first, comments: { state: 'complete' as const, items: first.comments.items.map(comment => ({ ...comment, body: available({ format: 'markdown' as const, text: '[Unsafe](file:///PRIVATE_TEST_MARKER)' }) })) } };
+  for (const [changed, key, field] of [[badDescription, 'DEMO-10002', 'description'], [badComment, 'DEMO-10001', 'comment']] as const) {
+    assert.throws(() => renderNormalizedBundle([changed], exportOptions), error => error instanceof OutputError && error.reason === 'unsafe-link' && error.field === field && ticketForError(error) === key && !error.message.includes('PRIVATE_TEST_MARKER'));
+  }
+  const shared = { ...first, vendorMetadata: { ...first.vendorMetadata, project: { id: '100', name: '\u0000PRIVATE_TEST_MARKER' } } };
+  assert.throws(() => renderNormalizedBundle([shared], exportOptions), error => error instanceof OutputError && error.code === 'unsafe-content' && ticketForError(error) === undefined);
+});
+
+test('exporter credential and provenance guards are typed safety failures with exact ticket context', async () => {
+  const { ticketForError } = await import('../src/core/ticket-diagnostic.js');
+  const { OutputError } = await import('../src/output/index.js');
+  const source = ticket();
+  for (const [record, reason] of [
+    [{ ...source, vendorMetadata: { password: 'PRIVATE_TEST_MARKER' } }, 'credential-shaped-text'],
+    [{ ...source, description: available({ format: 'plain' as const, text: 'Bearer PRIVATE_TEST_MARKER' }) }, 'credential-shaped-text'],
+    [{ ...source, sourceUrls: [{ url: 'https://example.test/?password=PRIVATE_TEST_MARKER' }] }, 'unsafe-link'],
+  ] as const) assert.throws(() => renderNormalizedBundle([record], exportOptions), error => error instanceof OutputError && error.code === 'unsafe-content' && error.reason === reason && ticketForError(error) === 'DEMO-10001' && !error.message.includes('PRIVATE_TEST_MARKER'));
+});

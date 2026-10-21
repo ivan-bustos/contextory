@@ -73,7 +73,9 @@ See [bounded sync](sync.md) for the authoritative command/API contract.
 - Retry attempts and delay are finite, explicit policies. A failing ticket must
   remain visible while unrelated work advances.
 
-For sync/resume, exit 0 means the requested work completed; exit 3 means safe but
+For sync/resume, exit 0 means the requested work completed or only safety-blocked
+tickets remain. Safety-only skips still report incomplete coverage and a
+`safetyBlocked` count; exit zero is not proof of a complete export. Exit 3 means safe but
 incomplete (limits, pause, retryable/terminal failures or conflicts). Status/pause
 commands return 0 when the command itself succeeds; inspect the status payload
 before treating the pack as current. Exit 2 means invalid
@@ -147,18 +149,29 @@ immutable identity and path.
 
 ## Troubleshooting
 
+- Live sync/resume activity is printed to stderr, including with `--json`, while
+  stdout retains the final status object. Slow asynchronous phases report every
+  five seconds. Ticket keys may appear in progress/warnings; no source bodies or
+  credentials are printed. Treat these logs as potentially confidential.
+- `Warning [safety-blocked]`: candidate content failed export safety. The ticket
+  and all its comments are skipped, previous output is preserved, and other
+  tickets continue. Review the ticket locally, without bypassing safety. An
+  unchanged blocked ticket is not automatically retried; after fixing content,
+  use `--retry-failed` or let discovery observe a newer revision. Inspect the
+  incomplete status and `safetyBlocked` count even when safety-only skips exit zero.
 - Exit 2 with `Output error [CODE]`: the code and guidance are fixed diagnostics;
   source text, paths and raw exception details are not displayed. For
   `unsafe-content`, a fixed reason distinguishes `invalid-text`,
   `credential-shaped-text`, and `unsafe-link`. A field is reported as `description`,
   `acceptance-criteria`, or `comment` only when an exporter-owned source boundary
   contains the failure; otherwise it is `generated-document`. These are categories,
-  not matched text, ticket identifiers, URLs, or paths. Review source content locally
+  not matched text, URLs, or paths. Known validated ticket keys may be displayed
+  in per-ticket diagnostics; shared bundle errors do not imply a particular ticket. Review source content locally
   without bypassing export safety. Credential-shaped examples and unsafe URLs in
   code can still be rejected; a match is not proof that a value is a real credential.
   For storage or recovery errors, preserve output and private recovery files.
   Do not reset the workspace or retry repeatedly before addressing the cause.
-  Unknown errors retain the generic safe message. Retry and recovery behavior are
+  Unknown errors retain the generic safe message. Storage recovery behavior is
   unchanged. Ordinary Jira URL prose is checked using Markdown text semantics;
   literal backslashes, credentials, unsafe links and binary nulls remain blocked.
   Smart links and whole HTTP(S) URL labels are checked as complete decoded URLs,

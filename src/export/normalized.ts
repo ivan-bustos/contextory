@@ -2,13 +2,14 @@ import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import { canonicalJson, contentHash, isTimestamp } from '../core/evidence.js';
 import { sourceIdentityKey } from '../core/model.js';
+import { safeTicketKey, withTicketContext } from '../core/ticket-diagnostic.js';
 import type { Collection, Evidence, Field, NormalizedTicket, SourceComment, SourceIdentity, SourceUrl, TextContent } from '../core/model.js';
 import { assertNormalizedTicket } from '../core/validation.js';
 import { createRelationshipResolver } from '../core/relationships.js';
 import type { RelationshipInventoryEntry } from '../core/relationships.js';
 import { conceptPath, exportConcept, OKF_VERSION, parseConcept, serializeConcept, validateBundle } from './okf.js';
 import type { KnowledgeBundle, RecordKind } from './okf.js';
-import { assertSafeOutputContent } from '../output/policy.js';
+import { assertSafeOutputContent, OutputError } from '../output/policy.js';
 import type { OutputContentRegion, OutputSafetyField } from '../output/policy.js';
 import { addPortableArchive } from '../retrieval/archive.js';
 
@@ -41,13 +42,13 @@ const json = <T>(input: T): T => JSON.parse(canonicalJson(input)) as T;
 
 function assertNoCredentials(input: unknown): void {
   if (typeof input === 'string') {
-    if (/-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|\b(?:Bearer|Basic)\s+[A-Za-z0-9+\/_=-]{8,}/i.test(input)) throw new Error('Export input contains authentication material; no source values are displayed.');
+    if (/-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|\b(?:Bearer|Basic)\s+[A-Za-z0-9+\/_=-]{8,}/i.test(input)) throw new OutputError('unsafe-content', 'Export input contains authentication material; no source values are displayed.', 'credential-shaped-text', 'generated-document');
     return;
   }
   if (Array.isArray(input)) { for (const child of input) assertNoCredentials(child); return; }
   if (!object(input)) return;
   for (const [key, child] of Object.entries(input)) {
-    if (/^(?:password|passwd|client[_-]?secret|access[_-]?token|refresh[_-]?token|api[_-]?key|authorization|cookie|set-cookie)$/i.test(key)) throw new Error('Export input contains a credential field; no source values are displayed.');
+    if (/^(?:password|passwd|client[_-]?secret|access[_-]?token|refresh[_-]?token|api[_-]?key|authorization|cookie|set-cookie)$/i.test(key)) throw new OutputError('unsafe-content', 'Export input contains a credential field; no source values are displayed.', 'credential-shaped-text', 'generated-document');
     assertNoCredentials(child);
   }
 }
@@ -55,8 +56,8 @@ function sourceLinks(urls: readonly SourceUrl[]): SourceUrl[] {
   const unique = new Map<string, SourceUrl>();
   for (const source of urls) {
     let parsed: URL;
-    try { parsed = new URL(source.url); } catch { throw new Error('Source provenance requires a safe HTTP(S) URL.'); }
-    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || /(?:access[_-]?token|refresh[_-]?token|api[_-]?key|client[_-]?secret|password|authorization)=/i.test(`${parsed.search}&${parsed.hash}`)) throw new Error('Source provenance contains an unsafe URL; no source values are displayed.');
+    try { parsed = new URL(source.url); } catch { throw new OutputError('unsafe-content', 'Source provenance requires a safe HTTP(S) URL.', 'unsafe-link', 'generated-document'); }
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || /(?:access[_-]?token|refresh[_-]?token|api[_-]?key|client[_-]?secret|password|authorization)=/i.test(`${parsed.search}&${parsed.hash}`)) throw new OutputError('unsafe-content', 'Source provenance contains an unsafe URL; no source values are displayed.', 'unsafe-link', 'generated-document');
     unique.set(parsed.href, { ...source, url: parsed.href });
   }
   return [...unique.values()].sort((a, b) => compare(a.url, b.url));
@@ -135,11 +136,12 @@ export function renderNormalizedBundle(tickets: readonly NormalizedTicket[], opt
   if (!isTimestamp(options.snapshotAt)) throw new Error('A stable ISO snapshotAt with an explicit offset is required.');
   const files: KnowledgeBundle = {};
   const regions = new Map<string, readonly OutputContentRegion[]>();
+  const owners = new Map<string, string>();
   const inventory = new Map<string, NormalizedTicket>();
   const records: ExportedTicket[] = [];
   for (const ticket of tickets) {
     assertNormalizedTicket(ticket);
-    assertNoCredentials(ticket);
+    try { assertNoCredentials(ticket); } catch (error) { throw withTicketContext(error, value(ticket.displayKey)); }
     const key = sourceIdentityKey(ticket.identity);
     if (inventory.has(key)) throw new Error('Duplicate immutable ticket identity in export snapshot.');
     inventory.set(key, ticket);
@@ -158,81 +160,86 @@ export function renderNormalizedBundle(tickets: readonly NormalizedTicket[], opt
   }
   const sources = new Map<string, { label: string; path: string; projects: Map<string, { label: string; path: string; tickets: Array<{ label: string; path: string }> }> }>();
   for (const ticket of sorted) {
-    const ticketPath = conceptPath(ticket.identity);
-    const title = value(ticket.title) || value(ticket.displayKey) || ticket.identity.immutableId;
-    const label = value(ticket.displayKey) ? `${value(ticket.displayKey)}: ${title}` : title;
-    const sourceId = hash([ticket.identity.connector, ticket.identity.instance]);
-    const sourcePath = `sources/s-${sourceId}/index.md`;
-    const source = sources.get(sourceId) ?? { label: `${ticket.identity.connector} / ${ticket.identity.instance}`, path: sourcePath, projects: new Map() };
-    sources.set(sourceId, source);
-    const projectData = ticket.vendorMetadata.project;
-    const project = object(projectData) ? projectData : {};
-    const projectId = typeof project.id === 'string' && project.id ? ['id', project.id] : ['unassigned'];
-    const projectPath = `sources/s-${sourceId}/projects/p-${hash(projectId)}/index.md`;
-    const projectLabel = [project.key, project.name].filter(item => typeof item === 'string' && item).join(': ') || 'Unassigned project';
-    const group = source.projects.get(projectPath) ?? { label: projectLabel, path: projectPath, tickets: [] };
-    source.projects.set(projectPath, group);
-    group.tickets.push({ label, path: ticketPath });
-    const provenance = citations(sourceLinks(ticket.sourceUrls));
-    const body = [
-      'Imported source facts. Source status and comments are not human verification or generated interpretation.',
-      `[Source index](${relativeLink(ticketPath, sourcePath)}) · [Project index](${relativeLink(ticketPath, projectPath)})`,
-      textSection('Description', ticket.description), textSection('Acceptance criteria', ticket.acceptanceCriteria),
-      `## Source status\n\n${value(ticket.status) ? escape(value(ticket.status)!.label) : fieldNote(ticket.status)}`,
-      `## Retrieval coverage\n\n${[collectionNote('Comments', ticket.comments), collectionNote('Relationships', ticket.relationships), collectionNote('Attachments', ticket.attachments)].join('\n\n')}`,
-    ];
-    const relations: Record<string, unknown>[] = [];
-    if (entries(ticket.relationships).length) {
-      const lines: string[] = [];
-      for (const relation of [...entries(ticket.relationships)].sort((a, b) => compare(canonicalJson(a), canonicalJson(b)))) {
-        const target = relation.target;
-        const isIdentity = 'immutableId' in target;
-        const resolved = resolveRelationship(target);
-        const local = resolved.state === 'local' ? inventory.get(sourceIdentityKey(resolved.identity)) : undefined;
-        const targetLabel = local ? value(local.displayKey) || value(local.title) || local.identity.immutableId : isIdentity ? target.immutableId : 'displayKey' in target && typeof target.displayKey === 'string' ? target.displayKey : 'Unresolved source target';
-        const link = local ? relativeLink(ticketPath, conceptPath(local.identity)) : undefined;
-        const relationshipSources = sourceLinks(relation.sourceUrls);
-        const resolution = resolved.state;
-        const edge = { kind: relation.kind, ...(relation.label ? { label: relation.label } : {}), ...(resolved.state === 'local' ? {} : { diagnostic: resolved.diagnostic }), source_type: relation.sourceType, direction: relation.direction, resolution, source_identity: relation.source, target_identity: target, source_urls: relation.sourceUrls, vendor: relation.vendorMetadata, ...(relation.immutableId ? { immutable_id: relation.immutableId } : {}), ...(link ? { target: link } : {}) };
-        relations.push(edge);
-        lines.push(`- ${escape(relation.kind)} (${escape(relation.label ?? relation.sourceType)}, ${relation.direction}): ${link ? `[${escape(targetLabel)}](${link})` : escape(targetLabel)}${local ? '' : ` [${resolution}${resolution === 'inaccessible' ? '' : '; availability unknown'}]`}${relationshipSources.map(source => ` · [${escape(source.label ?? 'Relationship source')}](${source.url})`).join('')}`);
+    const ticketKey = safeTicketKey(value(ticket.displayKey));
+    try {
+      const ticketPath = conceptPath(ticket.identity);
+      if (ticketKey !== undefined) owners.set(ticketPath, ticketKey);
+      const title = value(ticket.title) || value(ticket.displayKey) || ticket.identity.immutableId;
+      const label = value(ticket.displayKey) ? `${value(ticket.displayKey)}: ${title}` : title;
+      const sourceId = hash([ticket.identity.connector, ticket.identity.instance]);
+      const sourcePath = `sources/s-${sourceId}/index.md`;
+      const source = sources.get(sourceId) ?? { label: `${ticket.identity.connector} / ${ticket.identity.instance}`, path: sourcePath, projects: new Map() };
+      sources.set(sourceId, source);
+      const projectData = ticket.vendorMetadata.project;
+      const project = object(projectData) ? projectData : {};
+      const projectId = typeof project.id === 'string' && project.id ? ['id', project.id] : ['unassigned'];
+      const projectPath = `sources/s-${sourceId}/projects/p-${hash(projectId)}/index.md`;
+      const projectLabel = [project.key, project.name].filter(item => typeof item === 'string' && item).join(': ') || 'Unassigned project';
+      const group = source.projects.get(projectPath) ?? { label: projectLabel, path: projectPath, tickets: [] };
+      source.projects.set(projectPath, group);
+      group.tickets.push({ label, path: ticketPath });
+      const provenance = citations(sourceLinks(ticket.sourceUrls));
+      const body = [
+        'Imported source facts. Source status and comments are not human verification or generated interpretation.',
+        `[Source index](${relativeLink(ticketPath, sourcePath)}) · [Project index](${relativeLink(ticketPath, projectPath)})`,
+        textSection('Description', ticket.description), textSection('Acceptance criteria', ticket.acceptanceCriteria),
+        `## Source status\n\n${value(ticket.status) ? escape(value(ticket.status)!.label) : fieldNote(ticket.status)}`,
+        `## Retrieval coverage\n\n${[collectionNote('Comments', ticket.comments), collectionNote('Relationships', ticket.relationships), collectionNote('Attachments', ticket.attachments)].join('\n\n')}`,
+      ];
+      const relations: Record<string, unknown>[] = [];
+      if (entries(ticket.relationships).length) {
+        const lines: string[] = [];
+        for (const relation of [...entries(ticket.relationships)].sort((a, b) => compare(canonicalJson(a), canonicalJson(b)))) {
+          const target = relation.target;
+          const isIdentity = 'immutableId' in target;
+          const resolved = resolveRelationship(target);
+          const local = resolved.state === 'local' ? inventory.get(sourceIdentityKey(resolved.identity)) : undefined;
+          const targetLabel = local ? value(local.displayKey) || value(local.title) || local.identity.immutableId : isIdentity ? target.immutableId : 'displayKey' in target && typeof target.displayKey === 'string' ? target.displayKey : 'Unresolved source target';
+          const link = local ? relativeLink(ticketPath, conceptPath(local.identity)) : undefined;
+          const relationshipSources = sourceLinks(relation.sourceUrls);
+          const resolution = resolved.state;
+          const edge = { kind: relation.kind, ...(relation.label ? { label: relation.label } : {}), ...(resolved.state === 'local' ? {} : { diagnostic: resolved.diagnostic }), source_type: relation.sourceType, direction: relation.direction, resolution, source_identity: relation.source, target_identity: target, source_urls: relation.sourceUrls, vendor: relation.vendorMetadata, ...(relation.immutableId ? { immutable_id: relation.immutableId } : {}), ...(link ? { target: link } : {}) };
+          relations.push(edge);
+          lines.push(`- ${escape(relation.kind)} (${escape(relation.label ?? relation.sourceType)}, ${relation.direction}): ${link ? `[${escape(targetLabel)}](${link})` : escape(targetLabel)}${local ? '' : ` [${resolution}${resolution === 'inaccessible' ? '' : '; availability unknown'}]`}${relationshipSources.map(source => ` · [${escape(source.label ?? 'Relationship source')}](${source.url})`).join('')}`);
+        }
+        body.push(`## Relationships\n\n${lines.join('\n')}`);
       }
-      body.push(`## Relationships\n\n${lines.join('\n')}`);
-    }
-    const comments = [...entries(ticket.comments)].sort((a, b) => compare(a.immutableId, b.immutableId));
-    if (comments.length) body.push(`## Comments\n\n${comments.map(comment => `- [Comment ${escape(comment.immutableId)}](${relativeLink(ticketPath, conceptPath(commentIdentity(comment)))})`).join('\n')}`);
-    const attachments = [...entries(ticket.attachments)].sort((a, b) => compare(a.immutableId, b.immutableId));
-    if (attachments.length) body.push(`## Attachment references\n\nMetadata and links only; attachment content was not downloaded.\n\n${attachments.map(attachment => `- ${escape(value(attachment.filename) ?? attachment.immutableId)}${sourceLinks(attachment.sourceUrls).map(source => ` · [${escape(source.label ?? 'Source')}](${source.url})`).join('')}`).join('\n')}`);
-    body.push(`## Provenance\n\n${provenance.body}`);
-    const document = exportConcept({ identity: ticket.identity, kind: kind(ticket), title: label, body: body.join('\n\n'), ...(provenance.resource ? { resource: provenance.resource } : {}), sources: provenance.sources, vendorMetadata: json(ticket.vendorMetadata), ...(value(ticket.status) ? { sourceStatus: value(ticket.status)!.label } : {}) }, { at: generatedAt(ticket.updatedAt, ticket.createdAt, options.snapshotAt), ...(options.by ? { by: options.by } : {}) });
-    const concept = parseConcept(document.content);
-    const extension = concept.metadata.x_contextory as Record<string, unknown>;
-    extension.origin = 'imported-source';
-    extension.fields = json({ display_key: ticket.displayKey, title: ticket.title, description: { state: ticket.description.state }, acceptance_criteria: { state: ticket.acceptanceCriteria.state }, status: ticket.status, created_at: ticket.createdAt, updated_at: ticket.updatedAt });
-    extension.evidence = json(stableEvidence(ticket.evidence));
-    extension.coverage = json({ comments: collectionSummary(ticket.comments), relationships: collectionSummary(ticket.relationships), attachments: collectionSummary(ticket.attachments) });
-    extension.attachments = json(attachments);
-    extension.relations = json(relations);
-    const sections = passageSections(body, concept.body);
-    extension.passage_sections = sections;
-    const serialized = serializeConcept(concept);
-    add(document.path, serialized, safetyRegions(serialized, concept.body, sections));
-    for (const comment of comments) {
-      const identity = commentIdentity(comment);
-      const path = conceptPath(identity);
-      const cited = citations(sourceLinks(comment.sourceUrls));
-      const commentBody = [`Imported source comment; not a newer authoritative replacement for requirements.`, `[Ticket](${relativeLink(path, ticketPath)})`, textSection('Comment', comment.body), `## Provenance\n\n${cited.body}`];
-      const record = exportConcept({ identity, kind: 'comment', title: `${label} / comment ${comment.immutableId}`, body: commentBody.join('\n\n'), ...(cited.resource ? { resource: cited.resource } : {}), sources: cited.sources, vendorMetadata: json(comment.vendorMetadata) }, { at: generatedAt(comment.updatedAt, comment.createdAt, options.snapshotAt), ...(options.by ? { by: options.by } : {}) });
-      const parsed = parseConcept(record.content);
-      Object.assign(parsed.metadata.x_contextory as object, { origin: 'imported-source', ticket: comment.ticket, source_comment_id: comment.immutableId, author: comment.author, created_at: comment.createdAt, updated_at: comment.updatedAt, body_state: comment.body.state, evidence: stableEvidence(comment.evidence), relations: [{ kind: 'comment-of', target: relativeLink(path, ticketPath) }] });
-      const sections = passageSections(commentBody, parsed.body);
-      (parsed.metadata.x_contextory as Record<string, unknown>).passage_sections = sections;
-      const serialized = serializeConcept({ ...parsed, metadata: json(parsed.metadata) });
-      add(record.path, serialized, safetyRegions(serialized, parsed.body, sections));
-    }
-    // Includes all child comments, so comment edits change the ticket export checkpoint hash.
-    const managed = Object.fromEntries([ticketPath, ...comments.map(comment => conceptPath(commentIdentity(comment)))].sort(compare).map(path => [path, files[path]!]));
-    records.push({ identity: ticket.identity, ...(sourceKey(ticket) === undefined ? {} : { sourceKey: sourceKey(ticket)! }), contentHash: contentHash(managed).value, outputPath: ticketPath });
+      const comments = [...entries(ticket.comments)].sort((a, b) => compare(a.immutableId, b.immutableId));
+      if (comments.length) body.push(`## Comments\n\n${comments.map(comment => `- [Comment ${escape(comment.immutableId)}](${relativeLink(ticketPath, conceptPath(commentIdentity(comment)))})`).join('\n')}`);
+      const attachments = [...entries(ticket.attachments)].sort((a, b) => compare(a.immutableId, b.immutableId));
+      if (attachments.length) body.push(`## Attachment references\n\nMetadata and links only; attachment content was not downloaded.\n\n${attachments.map(attachment => `- ${escape(value(attachment.filename) ?? attachment.immutableId)}${sourceLinks(attachment.sourceUrls).map(source => ` · [${escape(source.label ?? 'Source')}](${source.url})`).join('')}`).join('\n')}`);
+      body.push(`## Provenance\n\n${provenance.body}`);
+      const document = exportConcept({ identity: ticket.identity, kind: kind(ticket), title: label, body: body.join('\n\n'), ...(provenance.resource ? { resource: provenance.resource } : {}), sources: provenance.sources, vendorMetadata: json(ticket.vendorMetadata), ...(value(ticket.status) ? { sourceStatus: value(ticket.status)!.label } : {}) }, { at: generatedAt(ticket.updatedAt, ticket.createdAt, options.snapshotAt), ...(options.by ? { by: options.by } : {}) });
+      const concept = parseConcept(document.content);
+      const extension = concept.metadata.x_contextory as Record<string, unknown>;
+      extension.origin = 'imported-source';
+      extension.fields = json({ display_key: ticket.displayKey, title: ticket.title, description: { state: ticket.description.state }, acceptance_criteria: { state: ticket.acceptanceCriteria.state }, status: ticket.status, created_at: ticket.createdAt, updated_at: ticket.updatedAt });
+      extension.evidence = json(stableEvidence(ticket.evidence));
+      extension.coverage = json({ comments: collectionSummary(ticket.comments), relationships: collectionSummary(ticket.relationships), attachments: collectionSummary(ticket.attachments) });
+      extension.attachments = json(attachments);
+      extension.relations = json(relations);
+      const sections = passageSections(body, concept.body);
+      extension.passage_sections = sections;
+      const serialized = serializeConcept(concept);
+      add(document.path, serialized, safetyRegions(serialized, concept.body, sections));
+      for (const comment of comments) {
+        const identity = commentIdentity(comment);
+        const path = conceptPath(identity);
+        if (ticketKey !== undefined) owners.set(path, ticketKey);
+        const cited = citations(sourceLinks(comment.sourceUrls));
+        const commentBody = [`Imported source comment; not a newer authoritative replacement for requirements.`, `[Ticket](${relativeLink(path, ticketPath)})`, textSection('Comment', comment.body), `## Provenance\n\n${cited.body}`];
+        const record = exportConcept({ identity, kind: 'comment', title: `${label} / comment ${comment.immutableId}`, body: commentBody.join('\n\n'), ...(cited.resource ? { resource: cited.resource } : {}), sources: cited.sources, vendorMetadata: json(comment.vendorMetadata) }, { at: generatedAt(comment.updatedAt, comment.createdAt, options.snapshotAt), ...(options.by ? { by: options.by } : {}) });
+        const parsed = parseConcept(record.content);
+        Object.assign(parsed.metadata.x_contextory as object, { origin: 'imported-source', ticket: comment.ticket, source_comment_id: comment.immutableId, author: comment.author, created_at: comment.createdAt, updated_at: comment.updatedAt, body_state: comment.body.state, evidence: stableEvidence(comment.evidence), relations: [{ kind: 'comment-of', target: relativeLink(path, ticketPath) }] });
+        const sections = passageSections(commentBody, parsed.body);
+        (parsed.metadata.x_contextory as Record<string, unknown>).passage_sections = sections;
+        const serialized = serializeConcept({ ...parsed, metadata: json(parsed.metadata) });
+        add(record.path, serialized, safetyRegions(serialized, parsed.body, sections));
+      }
+      // Includes all child comments, so comment edits change the ticket export checkpoint hash.
+      const managed = Object.fromEntries([ticketPath, ...comments.map(comment => conceptPath(commentIdentity(comment)))].sort(compare).map(path => [path, files[path]!]));
+      records.push({ identity: ticket.identity, ...(sourceKey(ticket) === undefined ? {} : { sourceKey: sourceKey(ticket)! }), contentHash: contentHash(managed).value, outputPath: ticketPath });
+    } catch (error) { throw withTicketContext(error, ticketKey); }
   }
   for (const source of [...sources.values()].sort((a, b) => compare(a.path, b.path))) {
     const projects = [...source.projects.values()].sort((a, b) => compare(a.path, b.path));
@@ -240,7 +247,10 @@ export function renderNormalizedBundle(tickets: readonly NormalizedTicket[], opt
     for (const project of projects) add(project.path, `# ${escape(project.label)}\n\n[Source index](${relativeLink(project.path, source.path)})\n\n${project.tickets.sort((a, b) => compare(a.path, b.path)).map(ticket => `- [${escape(ticket.label)}](${relativeLink(project.path, ticket.path)})`).join('\n')}\n`);
   }
   add('index.md', `---\nokf_version: "${OKF_VERSION}"\n---\n\n# Contextory knowledge bundle\n\nImported source facts with explicit retrieval coverage. Human notes are maintained separately from managed output.\n\n${[...sources.values()].sort((a, b) => compare(a.path, b.path)).map(source => `- [${escape(source.label)}](${source.path})`).join('\n')}\n`);
-  for (const [path, content] of Object.entries(files)) assertSafeOutputContent(content, path, regions.get(path));
+  for (const [path, content] of Object.entries(files)) {
+    try { assertSafeOutputContent(content, path, regions.get(path)); }
+    catch (error) { throw withTicketContext(error, owners.get(path)); }
+  }
   const validation = validateBundle(files, { profile: true });
   if (!validation.valid || validation.diagnostics.length) throw new Error('Generated bundle failed profile or link validation; no source values are displayed.');
   return { files: addPortableArchive(files), tickets: records };

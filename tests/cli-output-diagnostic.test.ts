@@ -10,6 +10,7 @@ const { run } = await import(pathToFileURL(executable).href) as typeof import('.
 const { outputDiagnostic } = await import(pathToFileURL(join(dirname(executable), 'output-diagnostic.js')).href) as typeof import('../src/cli/output-diagnostic.js');
 const { OutputError, RecoverableOutputWriter } = await import(pathToFileURL(resolve(dirname(executable), '../output/index.js')).href) as typeof import('../src/output/index.js');
 const { FixtureSyncSource } = await import(pathToFileURL(resolve(dirname(executable), '../sync/index.js')).href) as typeof import('../src/sync/index.js');
+const { withTicketContext } = await import(pathToFileURL(resolve(dirname(executable), '../core/ticket-diagnostic.js')).href) as typeof import('../src/core/ticket-diagnostic.js');
 const secret = 'synthetic-private-payload https://private.invalid/secret /private/local/file';
 const fallback = 'Unable to complete the command safely. No input values were displayed.\n';
 const codes = ['unsafe-content', 'unsafe-path', 'path-collision', 'missing-layout', 'permission-denied', 'disk-full',
@@ -61,7 +62,7 @@ test('CLI reports known output errors and preserves generic fallback without lea
   } finally { RecoverableOutputWriter.prototype.recover = recover; rmSync(root, { recursive: true, force: true }); }
 });
 
-test('real fixture sync content rejection reports a safe code and preserves notes and existing data', async () => {
+test('real fixture sync content rejection warns and preserves notes and existing data', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'contextory-output-policy-')));
   const read = FixtureSyncSource.prototype.read;
   try {
@@ -72,18 +73,35 @@ test('real fixture sync content rejection reports a safe code and preserves note
       const ticket = await read.apply(this, args);
       return { ...ticket, description: { state: 'available', value: { format: 'markdown', text: '[Synthetic reference](file:///private/synthetic-source)' } } };
     };
-    const result = await run(['sync', '--batch-size', '1', '--max-tickets', '1'], root);
-    assert.equal(result.code, 2); assert.equal(result.stdout, '');
-    assert.equal(result.stderr, `${outputDiagnostic(new OutputError('unsafe-content', 'ignored', 'unsafe-link', 'description'))}\n`);
-    assert.doesNotMatch(result.stderr, /synthetic-source|file:|\/private/);
+    const lines: string[] = [];
+    const result = await run(['sync', '--batch-size', '1', '--max-tickets', '1', '--json'], root, { writeProgress: text => { lines.push(text); } });
+    assert.equal(result.code, 3); // Bounded invocation still has undiscovered work.
+    assert.equal(JSON.parse(result.stdout).safetyBlocked, 1);
+    assert.equal(result.stderr, '');
+    assert.match(lines.join(''), /Warning \[safety-blocked\]\. Ticket DEMO-1\. Reason: unsafe-link\. Field: description\./);
+    assert.doesNotMatch(lines.join('') + result.stdout, /synthetic-source|file:|\/private/);
     assert.equal(readFileSync(note, 'utf8'), 'Preserve this human note.');
     assert.equal(readFileSync(join(root, 'contextory.config.json'), 'utf8'), configBefore);
     assert.equal(existsSync(join(root, '.contextory/cache/snapshots')), false);
     assert.equal(existsSync(join(root, '.contextory/state/output/pending.json')), false);
     const state = readFileSync(join(root, '.contextory/state/checkpoint.json'), 'utf8');
     assert.doesNotMatch(state, /synthetic-source|file:/);
-    assert.ok(state.includes('in-progress')); // Diagnostics do not alter the existing recovery semantics.
+    assert.ok(state.includes('safety-blocked'));
+    assert.ok(!state.includes('in-progress')); // A policy skip is not an interrupted transaction.
   } finally { FixtureSyncSource.prototype.read = read; rmSync(root, { recursive: true, force: true }); }
+});
+
+test('known ticket context is separate from untrusted error metadata and message text', () => {
+  const known = new OutputError('unsafe-content', secret, 'unsafe-link', 'description');
+  assert.equal(withTicketContext(known, 'DEMO-17'), known);
+  assert.match(outputDiagnostic(known)!, /Output error \[unsafe-content\]\. Ticket DEMO-17\. Reason: unsafe-link\. Field: description\./);
+  assert.match(outputDiagnostic(known)!, /No source body or credential values were displayed/);
+  for (const key of [secret, 'DEMO-17\nFAKE-2', 'DEMO-17\x1b[2J', 'https://private.invalid', 'DEMO-17 ']) {
+    const error = new OutputError('disk-full', secret);
+    withTicketContext(error, key);
+    Object.defineProperty(error, 'ticket', { value: 'FORGED-1' });
+    assert.doesNotMatch(outputDiagnostic(error)!, /Ticket|FORGED|FAKE|private\.invalid|\x1b/);
+  }
 });
 
 test('CLI safety detail accepts only own allowlisted reason and field values', () => {

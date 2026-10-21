@@ -13,9 +13,11 @@ import { createAuthenticatedJiraConnector } from '../connectors/jira/token-sessi
 import { JiraApiTokenCredential } from '../connectors/jira/token-credential.js';
 import { JiraSyncSource } from '../connectors/jira/sync-source.js';
 import { outputDiagnostic } from './output-diagnostic.js';
+import { ticketForError } from '../core/ticket-diagnostic.js';
+import { createSyncReporter } from './sync-reporter.js';
 
 const version = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
-const HELP = `Contextory ${version}\n\nPortable, source-linked requirements knowledge.\n\nUsage: contextory [--help | --version]\n       contextory init --connector NAME --output PATH [options]\n       contextory config <validate | inspect> [--config PATH]\n       contextory config inspect [--config PATH] [--show-values]\n       contextory <sync | resume> [--config PATH] [limits] [--json]\n       contextory <status | pause> [--config PATH] [--json]\n       contextory retrieve --pack PATH --query TEXT [--limit N] [--include-history] [--json]\n       contextory evidence --pack PATH --passage SHA256 [--json]\n\nInitialization:\n  --connector NAME       jira-cloud or storyboard-fixture\n  --instance ID          Stable source instance (Jira cloud ID)\n  --site-url URL         Jira HTTPS site origin\n  --project VALUE        Project scope (mutually exclusive with --jql)\n  --jql VALUE            Exact JQL; no filters or ordering are added\n  --output PATH          Relative knowledge directory, beside the config\n  --use-default-output   Explicitly choose knowledge/contextory\n  --output-mode MODE     code-repository (default) or knowledge-repository\n  --config PATH          Config file (default: contextory.config.json)\n  --acceptance-criteria-field ID   Exact source field ID; optional\n  --batch-size N         1..100 (default: 50)\n  --repetitions N        1..10000 (default: 1)\n  --max-tickets N        1..10000000 (default: 1000)\n  --max-duration-seconds N  1..604800 (default: 300)\n\nAdvanced Jira authentication (optional):\n  --credential-reference env:NAME  Override defaults with NAME_EMAIL and NAME_API_TOKEN\n  contextory config set-credential-reference --credential-reference env:NAME [--config PATH]\n  Custom references take precedence; missing custom values never fall back to defaults.\n\nOptions:\n  -h, --help     Show help\n  -v, --version  Show version\n\nAll commands are noninteractive. init creates local config/layout only.\ninspect redacts source values/paths by default; --show-values reveals those\nfor local review. Credential references are always redacted.\nJira sync/resume use your email and scoped API token directly with Atlassian.\nSupply CONTEXTORY_JIRA_EMAIL and CONTEXTORY_JIRA_API_TOKEN via your environment/password manager.\nThen run contextory sync; no credential-reference setup is needed.\nExisting pending configurations use the same defaults without rewriting the file.\nNever put credentials in arguments or shared config. No credentials are persisted.\nAuthentication checks have separate 10-second per-request timeouts; sync duration\nlimits start after those checks.\nConfiguration, status/pause and offline retrieval commands never resolve credentials\nor access Jira. Fixture sync/resume remain network-free.\nLimits can override config for one invocation. --max-attempts 1..100 (default3),\n--retry-delay-seconds 0..86400 (default30), --retry-failed, --reconcile, and\n--recover-locks are optional. --recover-last-good explicitly restores the prior\ncheckpoint when corrupt. status is read-only; pause requests a durable safe stop.\nExit codes: 0 complete/status/pause, 3 incomplete, 2 configuration/setup/safety error.\nretrieve/evidence read a portable pack only; no config, credentials, private cache or network.\nRetrieval supports --connector, --instance, --project filters; --from-connector,\n--from-instance and --from-id together select a relationship seed. --max-depth 0..3\nand --max-visited 1..1000 bound graph traversal. --max-result-bytes bounds returned\nmatch payloads (default 8388608, range 1024..33554432). Results never verify claims.\n`;
+const HELP = `Contextory ${version}\n\nPortable, source-linked requirements knowledge.\n\nUsage: contextory [--help | --version]\n       contextory init --connector NAME --output PATH [options]\n       contextory config <validate | inspect> [--config PATH]\n       contextory config inspect [--config PATH] [--show-values]\n       contextory <sync | resume> [--config PATH] [limits] [--json]\n       contextory <status | pause> [--config PATH] [--json]\n       contextory retrieve --pack PATH --query TEXT [--limit N] [--include-history] [--json]\n       contextory evidence --pack PATH --passage SHA256 [--json]\n\nInitialization:\n  --connector NAME       jira-cloud or storyboard-fixture\n  --instance ID          Stable source instance (Jira cloud ID)\n  --site-url URL         Jira HTTPS site origin\n  --project VALUE        Project scope (mutually exclusive with --jql)\n  --jql VALUE            Exact JQL; no filters or ordering are added\n  --output PATH          Relative knowledge directory, beside the config\n  --use-default-output   Explicitly choose knowledge/contextory\n  --output-mode MODE     code-repository (default) or knowledge-repository\n  --config PATH          Config file (default: contextory.config.json)\n  --acceptance-criteria-field ID   Exact source field ID; optional\n  --batch-size N         1..100 (default: 50)\n  --repetitions N        1..10000 (default: 1)\n  --max-tickets N        1..10000000 (default: 1000)\n  --max-duration-seconds N  1..604800 (default: 300)\n\nAdvanced Jira authentication (optional):\n  --credential-reference env:NAME  Override defaults with NAME_EMAIL and NAME_API_TOKEN\n  contextory config set-credential-reference --credential-reference env:NAME [--config PATH]\n  Custom references take precedence; missing custom values never fall back to defaults.\n\nOptions:\n  -h, --help     Show help\n  -v, --version  Show version\n\nAll commands are noninteractive. init creates local config/layout only.\ninspect redacts source values/paths by default; --show-values reveals those\nfor local review. Credential references are always redacted.\nJira sync/resume use your email and scoped API token directly with Atlassian.\nSupply CONTEXTORY_JIRA_EMAIL and CONTEXTORY_JIRA_API_TOKEN via your environment/password manager.\nThen run contextory sync; no credential-reference setup is needed.\nExisting pending configurations use the same defaults without rewriting the file.\nNever put credentials in arguments or shared config. No credentials are persisted.\nAuthentication checks have separate 10-second per-request timeouts; sync duration\nlimits start after those checks.\nConfiguration, status/pause and offline retrieval commands never resolve credentials\nor access Jira. Fixture sync/resume remain network-free.\nLimits can override config for one invocation. --max-attempts 1..100 (default3),\n--retry-delay-seconds 0..86400 (default30), --retry-failed, --reconcile, and\n--recover-locks are optional. --recover-last-good explicitly restores the prior\ncheckpoint when corrupt. status is read-only; pause requests a durable safe stop.\nLive sync/resume activity and validated ticket keys are printed to stderr, even with --json.\nSlow asynchronous work reports every 5 seconds. Final JSON stays on stdout.\nUnsafe ticket content warns and skips that ticket; previous output is preserved.\nExit codes: 0 complete or safety-only skips/status/pause, 3 other incomplete, 2 command/setup error.\nSafety-only skips remain incomplete; inspect safetyBlocked and coverage even on exit 0.\nretrieve/evidence read a portable pack only; no config, credentials, private cache or network.\nRetrieval supports --connector, --instance, --project filters; --from-connector,\n--from-instance and --from-id together select a relationship seed. --max-depth 0..3\nand --max-visited 1..1000 bound graph traversal. --max-result-bytes bounds returned\nmatch payloads (default 8388608, range 1024..33554432). Results never verify claims.\n`;
 const INIT_FLAGS = ['--connector', '--instance', '--site-url', '--project', '--jql', '--output', '--output-mode', '--config', '--credential-reference', '--acceptance-criteria-field', '--batch-size', '--repetitions', '--max-tickets', '--max-duration-seconds'];
 function unsupported(): never { throw new ConfigError('Unsupported command or arguments. Run contextory --help.'); }
 function flags(args: string[], allowed: readonly string[], booleans: readonly string[] = []): Map<string, string> {
@@ -39,10 +41,13 @@ function optionalNumber(values: Map<string, string>, flag: string): number | und
 export interface CliDependencies {
   readonly environment?: Readonly<Record<string, string | undefined>>;
   readonly fetch?: typeof fetch;
+  /** Live human-readable activity; the installed CLI writes this to stderr, including with --json. */
+  readonly writeProgress?: (text: string) => void;
 }
 export async function run(args: string[], cwd = process.cwd(), dependencies: CliDependencies = {}): Promise<{ code: number; stdout: string; stderr: string }> {
   if (args.length === 0 || (args.length === 1 && ['--help', '-h'].includes(args[0]!))) return { code: 0, stdout: HELP, stderr: '' };
   if (args.length === 1 && ['--version', '-v'].includes(args[0]!)) return { code: 0, stdout: `${version}\n`, stderr: '' };
+  const reporter = createSyncReporter(dependencies.writeProgress);
   try {
     if (args[0] === 'retrieve' || args[0] === 'evidence') {
       const search = args[0] === 'retrieve';
@@ -83,6 +88,7 @@ export async function run(args: string[], cwd = process.cwd(), dependencies: Cli
       const active = args[0] === 'sync' || args[0] === 'resume';
       const numericFlags = ['--batch-size', '--repetitions', '--max-tickets', '--max-duration-seconds', '--max-attempts', '--retry-delay-seconds'];
       const values = flags(args.slice(1), ['--config', ...(active ? numericFlags : [])], ['--json', ...(active ? ['--recover-locks', '--recover-last-good', '--retry-failed', '--reconcile'] : [])]);
+      if (active) reporter.update({ phase: 'preparing' });
       const path = values.get('--config') ?? DEFAULT_CONFIG_FILE;
       const config = loadConfig(path, cwd); const root = dirname(resolve(realpathSync(cwd), path));
       const numeric = (flag: string): number | undefined => optionalNumber(values, flag);
@@ -115,6 +121,7 @@ export async function run(args: string[], cwd = process.cwd(), dependencies: Cli
           try { credential = new JiraApiTokenCredential({ email, apiToken }); }
           catch { throw new ConfigError('Jira credentials are invalid. Check the injected email and scoped API token; no credential values were displayed.'); }
           const connector = createAuthenticatedJiraConnector(config, { resolveCredential: async requested => requested === reference ? credential : undefined, fetch: dependencies.fetch ?? globalThis.fetch });
+          reporter.update({ phase: 'authenticating' });
           const authentication = await connector.authenticate({ signal: controller.signal });
           if (authentication.state !== 'authenticated') throw new ConfigError(`Jira authentication failed (${authentication.diagnostic.code}): ${authentication.diagnostic.message}`);
           source = new JiraSyncSource(connector);
@@ -122,8 +129,9 @@ export async function run(args: string[], cwd = process.cwd(), dependencies: Cli
         const result = await runSync({ root, config, source, mode: args[0] as 'sync' | 'resume', limits,
           retry: { ...(maxAttempts === undefined ? {} : { maxAttempts }), ...(delaySeconds === undefined ? {} : { delaySeconds }) },
           recoverLocks: values.has('--recover-locks'), retryFailed: values.has('--retry-failed'), reconcile: values.has('--reconcile'),
-          ...(values.has('--recover-last-good') ? { recovery: 'last-good' as const } : {}), signal: controller.signal });
-        return { code: result.status === 'complete' ? 0 : 3, stdout: formatProgress(result, values.has('--json')), stderr: '' };
+          ...(values.has('--recover-last-good') ? { recovery: 'last-good' as const } : {}), signal: controller.signal,
+          onActivity: activity => reporter.update(activity) });
+        return { code: result.status === 'complete' || result.reason === 'safety-blocked' ? 0 : 3, stdout: formatProgress(result, values.has('--json')), stderr: '' };
       } finally { process.off('SIGINT', stop); process.off('SIGTERM', stop); }
     }
     if (args[0] === 'config' && args[1] === 'set-credential-reference') {
@@ -159,8 +167,10 @@ export async function run(args: string[], cwd = process.cwd(), dependencies: Cli
     return { code: 0, stdout: `${result.state === 'created' ? 'Initialized local configuration and separate generated, human notes, and private runtime directories.' : 'Configuration already matches; existing files were preserved.'}\nNo source data was retrieved. ${authHint}\n`, stderr: '' };
   } catch (cause) {
     const diagnostic = outputDiagnostic(cause);
-    return { code: 2, stdout: '', stderr: `${diagnostic ?? (cause instanceof ConfigError || cause instanceof StateError || cause instanceof ReconciliationError || cause instanceof RetrievalError || cause instanceof PackError ? cause.message : 'Unable to complete the command safely. No input values were displayed.')}\n` };
-  }
+    const ticket = ticketForError(cause);
+    const fallback = cause instanceof ConfigError || cause instanceof StateError || cause instanceof ReconciliationError || cause instanceof RetrievalError || cause instanceof PackError ? cause.message : ticket ? 'Unable to complete the command safely. No source body or credential values were displayed.' : 'Unable to complete the command safely. No input values were displayed.';
+    return { code: 2, stdout: '', stderr: `${diagnostic ?? `${ticket ? `Ticket ${ticket}. ` : ''}${fallback}`}\n` };
+  } finally { reporter.close(); }
 }
 function isEntrypoint(): boolean {
   if (!process.argv[1]) return false;
@@ -168,7 +178,7 @@ function isEntrypoint(): boolean {
   catch { return false; }
 }
 if (isEntrypoint()) {
-  const result = await run(process.argv.slice(2));
+  const result = await run(process.argv.slice(2), process.cwd(), { writeProgress: text => { process.stderr.write(text); } });
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
   process.exitCode = result.code;

@@ -293,6 +293,25 @@ export class RecoverableOutputWriter {
       return result;
     });
   }
+  /** Capture only explicitly requested, manifest-owned bytes under the active lease. */
+  captureVerified(paths: readonly string[]): KnowledgeBundle {
+    return this.protected(() => {
+      this.guard(); validatePaths(paths);
+      if (json(join(this.runtime, 'pending.json')) !== undefined) outputFailure('recovery-required', 'Recover pending output before preserving published content.');
+      const stored = json(join(this.runtime, 'manifest.json'));
+      if (stored === undefined) outputFailure('invalid-state', 'Published content cannot be preserved without its verified manifest.');
+      const previous = manifest(stored, this.config.output.generated);
+      const entries: Array<[string, string]> = [];
+      for (const path of paths) {
+        if (!Object.hasOwn(previous.files, path)) outputFailure('invalid-state', 'Published content is not owned by the output manifest.');
+        const content = read(join(this.output, path));
+        if (content === undefined || digest(content) !== previous.files[path]) outputFailure('concurrent-change', 'Published content changed before it could be preserved.');
+        entries.push([path, content]);
+      }
+      if (JSON.stringify(json(join(this.runtime, 'manifest.json'))) !== JSON.stringify(stored)) outputFailure('concurrent-change', 'The output manifest changed while published content was captured.');
+      this.guard(); return Object.fromEntries(entries);
+    });
+  }
   write(bundle: KnowledgeBundle, options: OutputWriteOptions): OutputResult {
     return this.protected(() => {
       this.guard();

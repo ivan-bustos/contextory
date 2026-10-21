@@ -4,7 +4,7 @@ import type { SourceIdentity } from '../core/model.js';
 
 export const STATE_SCHEMA_VERSION = 1;
 export type ProcessingState = 'pending' | 'current' | 'changed' | 'failed';
-export type FailureCode = 'retrieval-failed' | 'export-failed' | 'interrupted' | 'rate-limited' | 'access-denied' | 'unknown';
+export type FailureCode = 'retrieval-failed' | 'export-failed' | 'interrupted' | 'rate-limited' | 'access-denied' | 'safety-blocked' | 'unknown';
 /** No source bodies, raw errors, API cursors, headers, or credentials are accepted. */
 export interface Discovery {
   readonly identity: SourceIdentity;
@@ -76,7 +76,8 @@ export function validateDiscovery(value: unknown): Discovery {
 }
 export function validateFailure(value: unknown): NonNullable<RetryMetadata['failure']> {
   const item = object(value, ['code', 'retryable', 'nextRetryAt']);
-  if (!['retrieval-failed', 'export-failed', 'interrupted', 'rate-limited', 'access-denied', 'unknown'].includes(item.code as string) || typeof item.retryable !== 'boolean') fail();
+  if (!['retrieval-failed', 'export-failed', 'interrupted', 'rate-limited', 'access-denied', 'safety-blocked', 'unknown'].includes(item.code as string) || typeof item.retryable !== 'boolean') fail();
+  if (item.code === 'safety-blocked' && (item.retryable !== false || item.nextRetryAt !== undefined)) fail();
   return { code: item.code as FailureCode, retryable: item.retryable as boolean, ...(item.nextRetryAt === undefined ? {} : { nextRetryAt: timestamp(item.nextRetryAt) }) };
 }
 function successful(value: unknown): SuccessfulExport {

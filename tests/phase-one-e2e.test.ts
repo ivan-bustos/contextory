@@ -77,7 +77,12 @@ for (const mode of ['code-repository', 'knowledge-repository']) test(`clean ${mo
   for (const [path, stamp] of Object.entries(timestamps)) assert.equal(statSync(join(generated, path)).mtimeMs, stamp, `Unchanged document was rewritten: ${path}`);
   const status = cli(['status', '--json']); assert.equal(status.status, 0, status.stderr);
   assert.equal((JSON.parse(status.stdout) as Progress).counts.current, 3);
-  for (const response of [started, resumed, repeated, status]) assert.doesNotMatch(response.stdout + response.stderr, /synthetic-team|DEMO-1|Keep source facts|Use immutable IDs|decision\.md/);
+  for (const response of [started, resumed, repeated, status]) {
+    assert.doesNotMatch(response.stdout, /synthetic-team|DEMO-1|Keep source facts|Use immutable IDs|decision\.md/);
+    assert.doesNotMatch(response.stderr, /synthetic-team|Keep source facts|Use immutable IDs|decision\.md/);
+  }
+  assert.match(started.stderr, /Ticket DEMO-1/); // The owner explicitly requested safe ticket keys in live activity.
+  assert.equal(status.stderr, '');
   assert.equal(readFileSync(note, 'utf8'), noteContent); assert.deepEqual(files(git), gitBefore);
   const moved = join(root, 'moved-bundle'); cpSync(generated, moved, { recursive: true });
   assert.equal(validateBundle(bundle(moved), { profile: true }).valid, true);
