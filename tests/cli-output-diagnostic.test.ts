@@ -74,7 +74,7 @@ test('real fixture sync content rejection reports a safe code and preserves note
     };
     const result = await run(['sync', '--batch-size', '1', '--max-tickets', '1'], root);
     assert.equal(result.code, 2); assert.equal(result.stdout, '');
-    assert.equal(result.stderr, `${outputDiagnostic(new OutputError('unsafe-content', 'ignored'))}\n`);
+    assert.equal(result.stderr, `${outputDiagnostic(new OutputError('unsafe-content', 'ignored', 'unsafe-link', 'description'))}\n`);
     assert.doesNotMatch(result.stderr, /synthetic-source|file:|\/private/);
     assert.equal(readFileSync(note, 'utf8'), 'Preserve this human note.');
     assert.equal(readFileSync(join(root, 'contextory.config.json'), 'utf8'), configBefore);
@@ -84,4 +84,27 @@ test('real fixture sync content rejection reports a safe code and preserves note
     assert.doesNotMatch(state, /synthetic-source|file:/);
     assert.ok(state.includes('in-progress')); // Diagnostics do not alter the existing recovery semantics.
   } finally { FixtureSyncSource.prototype.read = read; rmSync(root, { recursive: true, force: true }); }
+});
+
+test('CLI safety detail accepts only own allowlisted reason and field values', () => {
+  const known = new OutputError('unsafe-content', secret, 'unsafe-link', 'description');
+  assert.match(outputDiagnostic(known)!, /Reason: unsafe-link\. Field: description\./);
+  for (const value of [secret, '__proto__', 'constructor', 'unsafe-link\nprivate', { toString() { throw new Error('Do not coerce'); } }]) {
+    const error = new OutputError('unsafe-content', secret);
+    Object.defineProperty(error, 'reason', { value }); Object.defineProperty(error, 'field', { value });
+    assert.doesNotMatch(outputDiagnostic(error)!, /Reason:|Field:|synthetic-private|https:|\/private/);
+  }
+  for (const property of ['reason', 'field']) {
+    const error = new OutputError('unsafe-content', secret, 'unsafe-link', 'description');
+    Object.defineProperty(error, property, { get() { throw new Error('Do not invoke diagnostic getter'); } });
+    assert.doesNotMatch(outputDiagnostic(error)!, /synthetic-private|https:|\/private/);
+    assert.doesNotMatch(outputDiagnostic(error)!, property === 'reason' ? /Reason:|Field:/ : /Field:/);
+  }
+  const inherited = Object.create(new OutputError('unsafe-content', secret, 'unsafe-link', 'comment')) as InstanceType<typeof OutputError>;
+  Object.defineProperty(inherited, 'code', { value: 'unsafe-content' });
+  assert.doesNotMatch(outputDiagnostic(inherited)!, /Reason:|Field:/);
+  const maliciousField = new OutputError('unsafe-content', secret, 'unsafe-link', 'comment');
+  Object.defineProperty(maliciousField, 'field', { value: secret });
+  assert.match(outputDiagnostic(maliciousField)!, /Reason: unsafe-link\./);
+  assert.doesNotMatch(outputDiagnostic(maliciousField)!, /Field:|synthetic-private/);
 });

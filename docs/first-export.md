@@ -149,11 +149,21 @@ immutable identity and path.
 
 - Exit 2 with `Output error [CODE]`: the code and guidance are fixed diagnostics;
   source text, paths and raw exception details are not displayed. For
-  `unsafe-content`, review source content locally without bypassing export safety.
+  `unsafe-content`, a fixed reason distinguishes `invalid-text`,
+  `credential-shaped-text`, and `unsafe-link`. A field is reported as `description`,
+  `acceptance-criteria`, or `comment` only when an exporter-owned source boundary
+  contains the failure; otherwise it is `generated-document`. These are categories,
+  not matched text, ticket identifiers, URLs, or paths. Review source content locally
+  without bypassing export safety. Credential-shaped examples and unsafe URLs in
+  code can still be rejected; a match is not proof that a value is a real credential.
   For storage or recovery errors, preserve output and private recovery files.
   Do not reset the workspace or retry repeatedly before addressing the cause.
-  Unknown errors retain the generic safe message. This changes diagnostics only,
-  not retry, recovery, or content-safety behavior.
+  Unknown errors retain the generic safe message. Retry and recovery behavior are
+  unchanged. Ordinary Jira URL prose is checked using Markdown text semantics;
+  literal backslashes, credentials, unsafe links and binary nulls remain blocked.
+  Rejected new source content is checked before caching, so the successful cache
+  may not contain the offending revision. Do not share private ticket content or
+  expect `status` to identify a rejected field retrospectively.
 - Exit 3 with pending work: increase an appropriate finite limit or run `resume`.
 - Source failure: inspect its redacted code/retryability. Restore access or wait
   for a bounded retry; successful items remain intact.

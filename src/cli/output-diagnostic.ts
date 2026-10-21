@@ -30,6 +30,15 @@ export function outputDiagnostic(error: unknown): string | undefined {
     // Only read the own data property: never invoke a getter or coerce an arbitrary value.
     const code: unknown = Object.getOwnPropertyDescriptor(error, 'code')?.value;
     if (typeof code !== 'string' || !Object.hasOwn(OUTPUT_GUIDANCE, code)) return undefined;
-    return `Output error [${code}]. ${OUTPUT_GUIDANCE[code]} No source values were displayed.`;
+    let detail = '';
+    if (code === 'unsafe-content') {
+      const reason: unknown = Object.getOwnPropertyDescriptor(error, 'reason')?.value;
+      const field: unknown = Object.getOwnPropertyDescriptor(error, 'field')?.value;
+      if (typeof reason === 'string' && ['invalid-text', 'credential-shaped-text', 'unsafe-link'].includes(reason)) {
+        detail = ` Reason: ${reason}.`;
+        if (typeof field === 'string' && ['generated-document', 'description', 'acceptance-criteria', 'comment'].includes(field)) detail += ` Field: ${field}.`;
+      }
+    }
+    return `Output error [${code}].${detail} ${OUTPUT_GUIDANCE[code]} No source values were displayed.`;
   } catch { return undefined; }
 }
