@@ -161,6 +161,10 @@ immutable identity and path.
   Unknown errors retain the generic safe message. Retry and recovery behavior are
   unchanged. Ordinary Jira URL prose is checked using Markdown text semantics;
   literal backslashes, credentials, unsafe links and binary nulls remain blocked.
+  Smart links and whole HTTP(S) URL labels are checked as complete decoded URLs,
+  including credential-bearing suffixes after punctuation. Formatting boundaries
+  never permit decoding adjacent code, destinations, or frontmatter. Mixed labels
+  and reference identifiers remain conservatively checked as raw source.
   Rejected new source content is checked before caching, so the successful cache
   may not contain the offending revision. Do not share private ticket content or
   expect `status` to identify a rejected field retrospectively.

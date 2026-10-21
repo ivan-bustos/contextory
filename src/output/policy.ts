@@ -93,10 +93,24 @@ export function assertSafeOutputContent(content: string, fromPath = 'index.md', 
     else malformedFrontmatter = true;
   }
   const prose: Array<{ value: string; start: number; end: number }> = [];
+  // remark can replace invalid numeric entities with U+FFFD or decode named
+  // entities that unsafeLink rejects. Preserve raw checks for those references.
+  const hasNonAmpersandEntity = (source: string): boolean => /&(?:#(?:x[a-f0-9]+|\d+);?|[a-z][a-z0-9]+;)/iu.test(source.replace(/&amp;/giu, '&'));
   const collect = (node: Node): void => {
-    // Linked labels keep their existing raw coverage. GFM suppresses nested
-    // autolinks there, so they are not unambiguous unlinked-URL prose.
-    if (node.type === 'link' || node.type === 'linkReference') return;
+    // GFM suppresses nested autolinks in labels. Only a whole, plain HTTP(S)
+    // label can use decoded text, and its FULL value must be checked separately
+    // so punctuation cannot hide a credential-bearing suffix.
+    if (node.type === 'link') {
+      const label = node.children?.[0];
+      if (node.children?.length === 1 && label?.type === 'text' && label.value !== undefined && /^https?:\/\/[^\s<>]+$/iu.test(label.value)) {
+        add(label.value, label.position, offset);
+        if (label.position?.start?.offset !== undefined && label.position.end?.offset !== undefined
+          && !hasNonAmpersandEntity(content.slice(label.position.start.offset + offset, label.position.end.offset + offset))) collect(label);
+      }
+      return;
+    }
+    // Reference identifiers, mixed labels and inline code retain raw coverage.
+    if (node.type === 'linkReference') return;
     if (node.type === 'text' && node.value !== undefined && node.position?.start?.offset !== undefined && node.position.end?.offset !== undefined)
       prose.push({ value: node.value, start: node.position.start.offset + offset, end: node.position.end.offset + offset });
     for (const child of node.children ?? []) collect(child);
@@ -104,13 +118,26 @@ export function assertSafeOutputContent(content: string, fromPath = 'index.md', 
   // Without GFM, literal URLs are decoded prose rather than synthetic link nodes
   // whose URL still contains Markdown escapes. Actual backslashes survive decoding.
   const proseParser = unified().use(remarkParse);
+  const plainText = (source: string): string | undefined => {
+    const parsed = proseParser.parse(source) as Node;
+    const paragraph = parsed.children?.[0]; const text = paragraph?.children?.[0];
+    return parsed.children?.length === 1 && paragraph?.type === 'paragraph' && paragraph.children?.length === 1 && text?.type === 'text' ? text.value : undefined;
+  };
   if (!malformedFrontmatter) collect(proseParser.parse(body) as Node);
   const withinProse = (start: number, end: number): boolean => prose.some(item => start >= item.start && end <= item.end);
   const scan = (value: string, position?: Position, raw = false): void => {
     for (const pattern of [/\bhttps?:\/\/[^\s<>"')\]]+/giu, /(?:^|\n)\s*(?:resource|url|href|src|outputPath|localPath)\s*:\s*["']?([^\s"']+)/giu]) {
       for (const match of value.matchAll(pattern)) {
         const url = match[1] ?? match[0]; const start = match.index + match[0].lastIndexOf(url); const end = start + url.length;
-        if (!raw || !withinProse(start, end)) add(url, raw ? { start: { offset: start }, end: { offset: end } } : position);
+        if (raw && withinProse(start, end)) continue;
+        const sourcePosition = raw ? { start: { offset: start }, end: { offset: end } } : position;
+        // A raw token can consume closing emphasis syntax beyond its text node.
+        // Decode only the proven prose prefix; NEVER decode adjacent code or
+        // other syntax. Keep the complete suffix for credential/backslash checks.
+        const prefix = raw ? prose.find(item => start >= item.start && start < item.end && end > item.end) : undefined;
+        const prefixSource = prefix ? content.slice(start, prefix.end) : undefined;
+        const decoded = prefixSource !== undefined && !hasNonAmpersandEntity(prefixSource) ? plainText(prefixSource) : undefined;
+        add(decoded === undefined ? url : decoded + content.slice(prefix!.end, end), sourcePosition);
       }
     }
   };
@@ -133,10 +160,8 @@ export function assertSafeOutputContent(content: string, fromPath = 'index.md', 
         // Validate the full GFM URL span, not a punctuation-truncated regex token.
         // Decode only an unambiguous plain-text parse; ambiguous syntax retains
         // the original destination check rather than guessing or stripping slashes.
-        const parsed = proseParser.parse(content.slice(start!, end!)) as Node;
-        const paragraph = parsed.children?.[0]; const text = paragraph?.children?.[0];
-        if (parsed.children?.length === 1 && paragraph?.type === 'paragraph' && paragraph.children?.length === 1 && text?.type === 'text' && text.value !== undefined)
-          semantic = /^www\./iu.test(text.value) ? `http://${text.value}` : text.value;
+        const text = plainText(content.slice(start!, end!));
+        if (text !== undefined) semantic = /^www\./iu.test(text) ? `http://${text}` : text;
       }
       add(semantic ?? node.url, node.position);
     }

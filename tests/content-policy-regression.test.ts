@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { assertSafeOutputContent, OutputError } from '../src/output/policy.js';
 import { normalizeJiraRichText } from '../src/connectors/jira/rich-text.js';
+import { normalizeJiraComment } from '../src/connectors/jira/normalize.js';
 import { renderNormalizedBundle } from '../src/export/normalized.js';
 import { available } from '../src/core/model.js';
-import { fixture, ticket, exportOptions } from './normalized-fixture.js';
+import { fixture, ticket, exportOptions, options } from './normalized-fixture.js';
 
 const richText = (text: string) => normalizeJiraRichText({ type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] });
 function unsafe(content: string, reason = 'unsafe-link'): void {
@@ -85,4 +86,46 @@ test('safe reason and field categories use exporter-owned boundaries, including 
   assert.throws(() => renderNormalizedBundle([{ ...ticket(), description: available({ format: 'markdown', text: 'password = "synthetic-example"' }) }], exportOptions), error => error instanceof OutputError && error.reason === 'credential-shaped-text' && error.field === 'description');
   assert.throws(() => renderNormalizedBundle([{ ...ticket(), title: available('password = "synthetic-example"') }], exportOptions), error => error instanceof OutputError && error.reason === 'credential-shaped-text' && error.field === 'generated-document');
   assert.throws(() => assertSafeOutputContent('url: file:///tmp/example', 'index.md', [{ start: 1, end: 5, field: 'comment' }]), error => error instanceof OutputError && error.field === 'generated-document');
+});
+
+const commentDocument = (node: unknown) => ({ type: 'doc', version: 1, content: [{ type: 'paragraph', content: [node] }] });
+function exportComment(body: unknown) {
+  const first = ticket();
+  const comment = normalizeJiraComment({ id: 'synthetic-comment', body }, { ...options, ticket: first.identity });
+  return renderNormalizedBundle([{ ...first, comments: { state: 'complete', items: [comment] } }], exportOptions);
+}
+
+test('Jira smart links, whole URL labels and formatted URLs export from comments without rewriting source', () => {
+  for (const url of ['https://example.invalid/path', 'https://example.invalid/a_b-c?page=1&view=full', 'https://example.invalid/a(b)']) {
+    const nodes: unknown[] = [{ type: 'inlineCard', attrs: { url } }];
+    for (const marks of [[{ type: 'link', attrs: { href: url } }], [{ type: 'link', attrs: { href: 'https://other.invalid/reference' } }], [{ type: 'strong' }], [{ type: 'em' }], [{ type: 'strike' }], [{ type: 'strong' }, { type: 'em' }]]) nodes.push({ type: 'text', text: url, marks });
+    for (const node of nodes) {
+      const body = commentDocument(node); const normalized = normalizeJiraRichText(body);
+      assert.ok('value' in normalized);
+      const rendered = exportComment(body);
+      assert.ok(Object.values(rendered.files).some(content => content.includes(normalized.value!.text)), 'Normalized comment bytes are preserved');
+    }
+  }
+});
+
+test('full URL labels and formatting boundaries retain unsafe-link checks with safe comment attribution', () => {
+  for (const url of ['https://example.invalid/a(b)?sig=x', "https://example.invalid/a'b?sig=x", 'https://example.invalid/a]b?sig=x', 'https://example.invalid/a"b?sig=x', 'https://example.invalid/a|b?sig=x', 'https://example.invalid/%5cprivate', 'https://name:pass@example.invalid/path', String.raw`https://example.invalid\private`]) {
+    for (const marks of [[{ type: 'link', attrs: { href: 'https://safe.invalid/path' } }], [{ type: 'strong' }], [{ type: 'em' }], [{ type: 'strong' }, { type: 'em' }]]) {
+      assert.throws(() => exportComment(commentDocument({ type: 'text', text: url, marks })), error => error instanceof OutputError && error.reason === 'unsafe-link' && error.field === 'comment');
+    }
+  }
+  for (const source of [
+    String.raw`**https://example\.invalid/path**?sig=x`,
+    String.raw`**https://example\.invalid/path**` + '`' + String.raw`https://code.invalid/\private)` + '`',
+    String.raw`*https://example\.invalid/path*` + '`https://code.invalid/?sig=x`',
+    String.raw`[https://example\.invalid/path][reference]` + '\n\n[reference]: safe.md',
+    String.raw`[See https://example\.invalid/a(b)?sig=x](safe.md)`,
+    '[`https://example.invalid/?sig=x`](safe.md)',
+    String.raw`[https://example\.invalid/path](safe.md "https://other.invalid/?sig=x")`,
+    String.raw`[https://example\.invalid/path](file:///tmp/example)`,
+  ]) unsafe(source);
+  for (const entity of ['&#0;', '&#x0;', '&#x110000;', '&#10;', '&#x1f;', '&#x7f;', '&copy;', '&bsol;', '&amp;amp;#0;', '&amp;amp;#92;', '&amp;amp;amp;#0;']) {
+    unsafe(`[https://example.invalid/${entity}](safe.md)`);
+    unsafe(`**https://example\\.invalid/${entity}**`);
+  }
 });
