@@ -22,7 +22,10 @@ imply the harness's model inference is local: follow the user's model/data polic
 - Ask for tickets per iteration if unspecified and material; otherwise use **10**.
   Honor any user override from 1 to 10000 and any total or time limit. A batch limit
   is not a total limit. Repeat batches until empty or a user limit/blocker is reached.
-- Read `docs/okf-profile.md` for the pinned Contextory/OKF metadata and link rules.
+- The profile requirements and template below are self-contained when this skill
+  is copied into another repository. If the Contextory source/package docs are
+  available, `docs/okf-profile.md` gives the complete pinned profile. Do not fetch
+  a moving online specification or assume those docs exist in the user's project.
   Output concepts go under `<output>/generated`, never `<output>/notes`.
 
 ## Conversion loop
@@ -86,6 +89,41 @@ imply the harness's model inference is local: follow the user's model/data polic
     semantic completeness merely because mechanical validation passed.
 
 ## Harness portability
+
+Minimal ticket concept template (replace placeholders with the envelope's facts;
+quote YAML scalars safely and never infer verification):
+
+```yaml
+---
+type: Ticket
+title: "Source ticket title"
+generated:
+  by: "contextory-convert"
+  at: "2026-11-06T00:00:00Z"
+sources:
+  - id: origin
+    resource: "https://source.example/ticket"
+x_contextory:
+  profile: "contextory/1"
+  identity:
+    connector: "exact connector"
+    instance: "exact instance"
+    immutableId: "exact immutable ID"
+  kind: ticket
+  vendor: {}
+  download_revision: "exact envelope revision"
+---
+```
+
+Use the actual generation time, source URL, identity and retained vendor metadata,
+not the illustrative values above. When no source URL exists, use a truthful source
+scope descriptor in `sources[].resource` and make the missing URL explicit; never
+invent a URL. Preserve source status under `x_contextory.source_status`. Keep
+source content and evidence gaps in the Markdown body after the frontmatter.
+Use `status: draft` for separately identified inference or unresolved conflict;
+never add a `verified` record without actual human verification evidence. The
+root index starts with YAML frontmatter `okf_version: "0.2"` and links to concepts.
+The offline acknowledgment remains the executable profile/link validation gate.
 
 Codex: install/copy this directory under an enabled skills directory (for example
 `.agents/skills/contextory-convert`). Claude Code: use
