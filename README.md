@@ -2,6 +2,21 @@
 
 Portable, source-linked requirements knowledge. Jira Cloud is the first adapter under development. [Roadmap](https://github.com/ivan-bustos/contextory/issues/1).
 
+## Simple workflow
+
+Save the provider configuration and run `contextory init --provider jira-cloud`
+once, then run `contextory start` to synchronize sanitized ticket JSON locally. The first run
+fetches the configured scope; later runs discover changes incrementally.
+
+Use the bundled [offline conversion skill](skills/contextory-convert/SKILL.md) in
+Codex, Claude Code, or another OpenAI-compatible harness to create linked OKF files.
+Choose tickets per iteration (default 10). Successfully converted revisions leave
+the inbox only after the offline acknowledgment verifies their saved files. The
+skill never connects to the ticket provider or loads its credentials.
+
+See the [simple workflow guide](docs/simple-workflow.md). Existing schema-version 1
+commands remain supported; this workflow uses a separate version 2 configuration.
+
 ## Status
 
 Current build: a bounded, resumable local export preview, with durable queues,

@@ -16,9 +16,10 @@ function run(args, cwd = process.cwd(), expectedStatus = 0, environment = proces
 try {
   const data = JSON.parse(run(['pack', '--ignore-scripts', '--json', '--pack-destination', temporary]));
   const files = data[0].files.map(item => item.path);
+  if (!files.includes('skills/contextory-convert/SKILL.md')) throw new Error('Packed offline conversion skill missing');
   if (!files.includes('dist/cli/main.js')) throw new Error('Packed CLI missing');
   for (const path of files) {
-    if (!/^(?:dist\/[\w./-]+\.(?:js|d\.ts)|docs\/[\w./-]+\.md|README\.md|package\.json)$/.test(path)) throw new Error(`Unexpected package file: ${path}`);
+    if (!/^(?:dist\/[\w./-]+\.(?:js|d\.ts)|docs\/[\w./-]+\.md|skills\/[\w./-]+\.md|README\.md|package\.json)$/.test(path)) throw new Error(`Unexpected package file: ${path}`);
     if (/(?:^|\/)(?:\.env|\.contextory|fixtures|tests|node_modules)(?:\/|$)/.test(path)) throw new Error(`Private/dev file packaged: ${path}`);
   }
   const archive = resolve(temporary, data[0].filename);
@@ -26,6 +27,19 @@ try {
   const common = ['exec', '--yes', '--ignore-scripts', '--package', archive, '--', 'contextory'];
   if (run([...common, '--version'], temporary).trim() !== pkg.version) throw new Error('Tarball version mismatch');
   if (!run([...common, '--help'], temporary).includes('Usage: contextory')) throw new Error('Tarball help missing');
+  const simpleWorkspace = join(temporary, 'simple-workspace'); mkdirSync(simpleWorkspace);
+  writeFileSync(join(simpleWorkspace, 'contextory.config.json'), JSON.stringify({ schemaVersion: 2,
+    provider: { name: 'storyboard-fixture', instance: 'synthetic-team', scope: { kind: 'project', value: 'demo' } },
+    limits: { maxTickets: 1 } }));
+  run([...common, 'init', '--provider', 'storyboard-fixture', '--json'], simpleWorkspace);
+  const firstDownload = JSON.parse(run([...common, 'start', '--json'], simpleWorkspace, 3));
+  if (firstDownload.status !== 'paused' || firstDownload.downloaded !== 1) throw new Error('Packed simple download did not preserve bounded work');
+  run([...common, 'resume', '--json'], simpleWorkspace, 3);
+  const finalDownload = JSON.parse(run([...common, 'resume', '--json'], simpleWorkspace));
+  if (finalDownload.status !== 'complete' || finalDownload.pending !== 3) throw new Error('Packed simple resume did not finish the JSON inbox');
+  const inbox = JSON.parse(run([...common, 'inbox', 'list', '--limit', '2', '--json'], simpleWorkspace));
+  if (inbox.items.length !== 2 || inbox.remaining !== 1 || !inbox.items.every(item => item.schemaVersion === 1 && item.ticket)) throw new Error('Packed offline inbox listing failed');
+  if (readdirSync(join(simpleWorkspace, 'knowledge/contextory/generated')).length) throw new Error('Simple download unexpectedly produced OKF');
   const workspace = join(temporary, 'clean-workspace'); mkdirSync(workspace);
   run([...common, 'init', '--connector', 'storyboard-fixture', '--output', 'knowledge', '--batch-size', '1'], workspace);
   const partial = JSON.parse(run([...common, 'sync', '--json'], workspace, 3));
@@ -128,5 +142,5 @@ try {
   collectJira(join(jira, 'knowledge/generated'));
   const jiraValidation = validateBundle(jiraBundle, { profile: true });
   if (!jiraValidation.valid || jiraValidation.diagnostics.length) throw new Error('Packed Jira export failed bundle validation');
-  console.log(`Verified local npx-compatible tarball: ${files.length} allowlisted files; help/version and clean init, bounded sync, resume, status/export exact local retrieval/evidence and mocked Jira full/repeat/resume and ticket-aware comment safety warnings passed.`);
+  console.log(`Verified local npx-compatible tarball: ${files.length} allowlisted files; help/version, simple JSON init/start/resume and offline inbox, legacy bounded sync, status/export exact local retrieval/evidence and mocked Jira full/repeat/resume and ticket-aware comment safety warnings passed.`);
 } finally { rmSync(temporary, { recursive: true, force: true }); }
