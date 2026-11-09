@@ -12,8 +12,6 @@ import { conceptPath, exportBundle } from '../src/export/okf.js';
 import { available } from '../src/core/model.js';
 import { createConfig, initialize } from '../src/config/index.js';
 import { loadPortablePack } from '../src/retrieval/files.js';
-const executable = resolve('dist/cli/main.js');
-const run = (args: string[], cwd: string) => { const result = spawnSync(process.execPath, [executable, ...args], { cwd, encoding: 'utf8' }); return { code: result.status, stdout: result.stdout, stderr: result.stderr }; };
 import { edge, fixture, snapshotAt, ticket } from './normalized-fixture.js';
 
 const render = (items = fixture()) => renderNormalizedBundle(items, { snapshotAt }).files;
@@ -111,7 +109,7 @@ test('bounds reject invalid/oversized inputs rather than partial indexes or unre
   assert.throws(() => buildEvidenceIndex(pack, { maxPassageBytes: 1 }), /byte bound/);
 });
 
-test('actual export retains archived citation across edits; CLI needs no private runtime or credentials', async () => {
+test('actual export retains archived citation across edits without private runtime or credentials', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'contextory-retrieval-')));
   try {
     const config = createConfig({ connector: 'jira-cloud', instance: 'sample-cloud', siteUrl: 'https://example.atlassian.net', project: 'DEMO', output: 'knowledge' });
@@ -123,12 +121,13 @@ test('actual export retains archived citation across edits; CLI needs no private
     exportNormalizedSnapshot(next, { root, config, snapshotAt, exportedAt: '2026-10-10T14:00:00Z' });
     const later = buildEvidenceIndex(loadPortablePack(packPath)); assert.equal(resolveEvidence(later, original.reference).state, 'resolved');
     rmSync(join(root, '.contextory'), { recursive: true });
-    const result = await run(['retrieve', '--pack', config.output.generated, '--query', 'original comment', '--include-history', '--json'], root);
-    assert.equal(result.code, 0, result.stderr); assert.ok(JSON.parse(result.stdout).matches.length);
-    const exact = await run(['evidence', '--pack', config.output.generated, '--passage', original.reference.passageId, '--json'], root);
-    assert.equal(exact.code, 0, exact.stderr); assert.equal(JSON.parse(exact.stdout).passage.text, original.text);
-    const missing = await run(['evidence', '--pack', config.output.generated, '--passage', 'a'.repeat(64)], root); assert.equal(missing.code, 3);
-    assert.equal((await run(['retrieve', '--pack', config.output.generated, '--query', 'x', '--from-id', '1'], root)).code, 2);
+    const portable = buildEvidenceIndex(loadPortablePack(packPath));
+    const result = retrieveEvidence(portable, { text: 'original comment', includeHistory: true });
+    assert.ok(result.matches.length);
+    const exact = resolveEvidence(portable, original.reference);
+    assert.equal(exact.state, 'resolved');
+    if (exact.state === 'resolved') assert.equal(exact.passage.text, original.text);
+    assert.equal(resolveEvidence(portable, { ...original.reference, passageId: 'a'.repeat(64) }).state, 'missing');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -138,7 +137,7 @@ test('portable copied pack search preserves input bytes and human notes', async 
     const files = render();
     for (const [path, content] of Object.entries(files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), content); }
     const notes = join(root, 'human-notes.txt'); writeFileSync(notes, 'Human decision remains unchanged.');
-    const result = await run(['retrieve', '--pack', '.', '--query', 'requirement', '--json'], root); assert.equal(result.code, 0, result.stderr);
+    const result = retrieveEvidence(buildEvidenceIndex(loadPortablePack(root)), { text: 'requirement' }); assert.ok(result.matches.length);
     for (const [path, content] of Object.entries(files)) assert.equal(readFileSync(join(root, path), 'utf8'), content);
     assert.equal(readFileSync(notes, 'utf8'), 'Human decision remains unchanged.');
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -193,7 +192,7 @@ test('valid root-relative OKF relationship targets navigate without provider-spe
 });
 
 
-test('retrieval and exact evidence commands perform no network or subprocess operations', () => {
+test('retrieval and exact evidence library perform no network or subprocess operations', () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'contextory-offline-retrieve-')));
   try {
     const files = render(); const pack = join(root, 'pack');
@@ -203,10 +202,12 @@ test('retrieval and exact evidence commands perform no network or subprocess ope
 const blocked = () => { throw new Error('Retrieval attempted network/process access.'); }; globalThis.fetch = blocked;
 for (const [module, names] of [[net,['connect','createConnection','createServer']],[tls,['connect','createServer']],[http,['request','get','createServer']],[https,['request','get','createServer']],[cp,['spawn','spawnSync','exec','execSync','execFile','execFileSync','fork']]]) for (const name of names) module[name] = blocked;
 net.Socket.prototype.connect = blocked; syncBuiltinESMExports();`);
-    const cli = (args: string[]) => spawnSync(process.execPath, ['--import', pathToFileURL(guard).href, executable, ...args], { cwd: root, encoding: 'utf8' });
-    const result = cli(['retrieve', '--pack', 'pack', '--query', 'requirement', '--json']); assert.equal(result.status, 0, result.stderr);
-    const id = JSON.parse(result.stdout).matches[0].reference.passageId as string;
-    const exact = cli(['evidence', '--pack', 'pack', '--passage', id, '--json']); assert.equal(exact.status, 0, exact.stderr);
+    const retrieval = pathToFileURL(resolve('dist/retrieval/index.js')).href;
+    const reader = pathToFileURL(resolve('dist/retrieval/files.js')).href;
+    const program = `import assert from 'node:assert/strict'; import { buildEvidenceIndex, retrieveEvidence, resolveEvidence } from ${JSON.stringify(retrieval)}; import { loadPortablePack } from ${JSON.stringify(reader)};
+const index = buildEvidenceIndex(loadPortablePack(${JSON.stringify(pack)})); const result = retrieveEvidence(index, { text: 'requirement' }); assert.ok(result.matches.length); assert.equal(resolveEvidence(index, result.matches[0].reference).state, 'resolved');`;
+    const result = spawnSync(process.execPath, ['--import', pathToFileURL(guard).href, '--input-type=module', '-e', program], { cwd: root, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

@@ -12,34 +12,26 @@ test. Tests use synthetic data and mocked Jira; no Jira or AI credentials are
 needed. CI runs the same checks on Linux, macOS and Windows. Passing these checks
 does not verify access to a real Jira account.
 
-For a build without the full checks:
+To run directly from source:
 
 ```sh
 npm run build
 node dist/cli/main.js --help
 ```
 
-The package is private and unpublished. Use the built entry point with an absolute
-path when running it from another project. The current help still describes the
-larger interface; see [Current build](simple-workflow.md) for the gaps.
+From a different project, use the absolute path to that built entry point.
+Pulling source does not rebuild `dist`. Packaging is optional: run `npm run build`
+then `npm pack --ignore-scripts`, and reinstall the resulting archive if using an
+installed CLI. The package is private and unpublished.
 
-## Where to look
+## Code
 
-- `src/cli/main.ts`: command parsing, authentication setup and process signals.
-- `src/download/`: configuration, resumable downloads, saved JSON and sanitization.
-- `src/connectors/jira/`: Jira authentication, reads and incremental discovery.
-- `tests/cli-download.test.ts`, `tests/download-*.test.ts`: download regression tests.
+- `src/cli/main.ts`: the three commands, output and process signals.
+- `src/download/`: config, durable downloads, timestamps, conversion status and sanitization.
+- `src/connectors/jira/`: authentication, reads and incremental discovery.
+- `tests/cli-download.test.ts`, `tests/download-*.test.ts`: download regressions.
 
-Older export, retrieval and conversion code is still present. Keep documentation
-focused on Jira downloads; do not describe the reduced interface as implemented
-until the parser, configuration and tests agree.
-
-## Check documentation changes
-
-- Check commands and examples against the current parser and config validator.
-- Keep target behavior separate from current-build limitations.
-- Verify local links, JSON examples and whitespace, then run `npm run check`.
-- Do not modify synthetic Markdown fixtures just because they look like docs.
-
-Superseded architecture, adapter, OKF and phase-one guides are available in Git
-history. They are no longer maintained product documentation.
+Keep the public interface limited to `validate-config`, `start` and `resume`.
+Retain source and filesystem safety checks when simplifying internals. Configuration
+examples, help, tests and downloaded-file metadata must agree. Do not modify
+synthetic Markdown fixtures merely because they look like documentation.
