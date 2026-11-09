@@ -1,31 +1,11 @@
 # Contextory
 
-Contextory is a CLI tool that downloads Jira content into local JSON files.
+Contextory downloads Jira content as JSON files. It does not run AI or convert
+those files into another format.
 
-This is the simplified product contract. The current build still needs the changes
-listed in [Current build](docs/simple-workflow.md), including a `stop` command.
-This documentation update does not change the implementation.
+## Configure
 
-## Three commands
-
-Run Contextory from the project you want to download Jira content into:
-
-- `contextory start`: start a download, or check for updates after it finishes.
-- `contextory resume`: continue an interrupted or incomplete download.
-- `contextory stop`: stop safely, keeping downloaded files and progress for resume.
-  **Not implemented yet.**
-
-The intended workflow needs no separate initialization command. Contextory's job
-ends at JSON files. AI conversion, OKF generation and local search are outside
-this CLI's scope.
-
-## One configuration file
-
-All configuration must come from `contextory.config.json` in the project where
-Contextory is run. No setup wizard, alternate config path or configuration flags
-are part of the intended interface.
-
-The existing build accepts these non-secret Jira settings:
+Create `contextory.config.json` in the project where you will run Contextory:
 
 ```json
 {
@@ -34,37 +14,87 @@ The existing build accepts these non-secret Jira settings:
     "name": "jira-cloud",
     "instance": "your-jira-cloud-id",
     "siteUrl": "https://your-team.atlassian.net",
-    "scope": { "kind": "project", "value": "DEMO" }
-  }
+    "scope": { "kind": "project", "value": "NSA" }
+  },
+  "downloadDirectory": "jira-downloads"
 }
 ```
 
-Use the actual Atlassian cloud ID for `instance`. To select tickets with JQL,
-replace `scope` with `{ "kind": "jql", "value": "project = DEMO" }`.
-Optional `provider.acceptanceCriteriaField` selects an exact Jira field ID, such
-as `customfield_12345`, to retain as acceptance criteria.
-Optional `limits` sets `pageSize`, `maxTickets` and `maxDurationSeconds`.
+`downloadDirectory` is required and must be a safe directory relative to the
+project. JSON files are written there, not inside the private checkpoint directory.
+Keep it out of Git if the tickets are private. `instance` is the actual Atlassian
+cloud ID. For a JQL scope, use `{ "kind": "jql", "value": "project = NSA" }`.
 
-**File-only configuration is not complete:** the current build still reads Jira
-credentials from environment variables and rejects inline credentials. The
-credential schema and secure handling need implementation before this file can
-be the only configuration source. Do not put tokens in this example or commit
-credentials to Git.
+Optional settings:
+- `provider.acceptanceCriteriaField`: an exact ID such as `customfield_12345`.
+- `provider.credentialReference`: `env:NAME` to use `NAME_EMAIL` and `NAME_API_TOKEN`
+  instead of the default variables. Missing custom values never fall back.
+- `limits`: `pageSize` (default 50), `maxTickets` (10000000), and
+  `maxDurationSeconds` (604800). Limits pause work for the next resume; an active
+  ticket read finishes before the time limit is checked again.
 
-## JSON files
+Supply `CONTEXTORY_JIRA_EMAIL` and `CONTEXTORY_JIRA_API_TOKEN` through your password
+manager or protected process environment. Use an Atlassian scoped Jira API token
+with read access to your selected scope. Contextory does not load `.env` files or
+save credentials. Do not put tokens in JSON, command arguments, logs or Git.
+See [Atlassian's token setup](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/).
 
-Today, downloads are saved under `.contextory/download/inbox/` in the project.
-Each file contains a ticket's identity, revision and normalized Jira content:
-title, description, status, timestamps, comments, relationships, attachment links
-and configured acceptance criteria. Attachment binaries and unmapped custom
-fields are not downloaded. This is not a raw Jira backup.
+## Run
 
-Only content visible to the Jira account and selected by the project or JQL is
-included. Known sensitive patterns are filtered, but private information can
-remain in ticket text. Review files before sharing them. Keep `.contextory/`
-private and do not edit or remove its files while a download is running.
+From the project containing the configuration:
 
-## Working on Contextory
+```sh
+contextory validate-config
+contextory start
+contextory resume
+```
 
-[Current build and remaining changes](docs/simple-workflow.md) ·
+- `validate-config` checks the configuration and local paths without contacting Jira.
+- `start` sets up its own checkpoint on the first run, then downloads tickets.
+  Later runs check for updates. An unfinished scan is continued, never discarded.
+- `resume` continues interrupted or incomplete work. It does not start a new scan
+  after completion. Stop a running download with Ctrl-C.
+
+Add `--json` for a compact final result. Progress goes to stderr. Exit codes are
+`0` for complete/valid, `3` for paused/incomplete, and `2` for setup/safety errors.
+The package is unpublished: from a built checkout, replace `contextory` with
+`node /absolute/path/to/contextory/dist/cli/main.js`.
+
+## Downloaded files
+
+Each ticket has one stable `<identity-hash>.json` file containing its normalized
+Jira data and download metadata:
+
+```json
+{
+  "schemaVersion": 2,
+  "id": "<identity hash>",
+  "revision": "<content hash>",
+  "downloadedAt": "2026-11-09T12:00:00.000Z",
+  "conversion": { "status": "awaiting-conversion", "reason": "new" },
+  "ticket": {}
+}
+```
+
+The example shows the envelope shape; real files contain the complete retained
+ticket. New downloads use reason `new`. If Jira reports an update after the saved
+download date, or retained content changes, Contextory downloads it again and sets
+`conversion.status` to `awaiting-conversion` with reason `updated`. Unchanged files
+keep their date and conversion status. A separate converter may mark only
+`conversion.status` as `converted`; it must preserve the rest of the file and avoid
+writing while a download is running.
+
+Tickets include title, description, status, dates, comments, relationships,
+attachment links and configured acceptance criteria. Attachment binaries and
+unmapped custom fields are not downloaded. Only visible tickets in scope are
+included. Known sensitive patterns are filtered, but private information can remain
+in prose. Review files before sharing them. This is not a raw Jira backup.
+
+Checkpoints are private under `.contextory/download-v2/`. Keep them for resume.
+Existing files from earlier downloads are not imported, removed or reset; the first
+run with this format downloads into the configured directory. Corrupt files, unsafe
+paths, active locks and changed source/directory bindings fail safely. Do not delete
+checkpoints or ticket files to clear an error. A verified abandoned same-host lock
+can be recovered automatically after a process crash.
+
 [Development and checks](docs/development.md)

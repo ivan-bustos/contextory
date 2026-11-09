@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, resolve, sep } from 'node:path';
-import { ConfigError, createConfig, DEFAULT_CONFIG_FILE, pathsOverlap } from '../config/index.js';
+import { ConfigError, createConfig, DEFAULT_CONFIG_FILE, pathsOverlap, validateRelativePath } from '../config/index.js';
 import type { ContextoryConfig } from '../config/index.js';
 import { assertSafePath } from '../config/files.js';
 
@@ -15,14 +15,14 @@ export interface DownloadConfig {
     readonly credentialReference?: string;
     readonly acceptanceCriteriaField?: string;
   };
-  readonly output: string;
+  readonly downloadDirectory: string;
   readonly limits: { readonly pageSize: number; readonly maxTickets: number; readonly maxDurationSeconds: number };
 }
 function object(value: unknown, keys: readonly string[]): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype || Object.keys(value).some(key => !keys.includes(key))) throw new ConfigError('Download configuration contains unsupported fields. Credentials must stay in the environment.');
   return value as Record<string, unknown>;
 }
-/** Reuse the established provider and path validation without creating legacy output. */
+/** Reuse connector validation internally; downloading does not create conversion output. */
 export function downloadAdapterConfig(config: DownloadConfig): ContextoryConfig {
   const p = config.provider;
   return createConfig({ connector: p.name, instance: p.instance,
@@ -30,17 +30,19 @@ export function downloadAdapterConfig(config: DownloadConfig): ContextoryConfig 
     ...(p.scope.kind === 'project' ? { project: p.scope.value } : { jql: p.scope.value }),
     ...(p.credentialReference === undefined ? {} : { credentialReference: p.credentialReference }),
     ...(p.acceptanceCriteriaField === undefined ? {} : { acceptanceCriteriaField: p.acceptanceCriteriaField }),
-    output: config.output, batchSize: config.limits.pageSize, maxTickets: config.limits.maxTickets,
+    output: config.downloadDirectory, batchSize: config.limits.pageSize, maxTickets: config.limits.maxTickets,
     maxDurationSeconds: config.limits.maxDurationSeconds });
 }
 export function validateDownloadConfig(input: unknown): DownloadConfig {
-  const value = object(input, ['schemaVersion', 'provider', 'output', 'limits']);
-  if (value.schemaVersion !== 2) throw new ConfigError('The simple download workflow requires schemaVersion 2. Legacy configuration was not changed.');
+  const value = object(input, ['schemaVersion', 'provider', 'downloadDirectory', 'limits']);
+  if (value.schemaVersion !== 2) throw new ConfigError('Download configuration requires schemaVersion 2.');
   const provider = object(value.provider, ['name', 'instance', 'siteUrl', 'scope', 'credentialReference', 'acceptanceCriteriaField']);
   const scope = object(provider.scope, ['kind', 'value']);
-  if (!['project', 'jql'].includes(String(scope.kind))) throw new ConfigError('Choose a project or JQL provider scope.');
+  if (scope.kind !== 'project' && scope.kind !== 'jql') throw new ConfigError('Choose a project or JQL provider scope.');
   if (typeof scope.value !== 'string' || !scope.value) throw new ConfigError('A provider scope value is required.');
-  if (value.output !== undefined && typeof value.output !== 'string') throw new ConfigError('Output must be a relative directory.');
+  let downloadDirectory: string;
+  try { downloadDirectory = validateRelativePath(value.downloadDirectory); }
+  catch { throw new ConfigError('downloadDirectory is required and must be a safe project-relative directory outside Git and private runtime data.'); }
   if (typeof provider.instance !== 'string' || !provider.instance) throw new ConfigError('A stable provider instance is required.');
   for (const key of ['siteUrl', 'credentialReference', 'acceptanceCriteriaField'] as const) {
     if (provider[key] !== undefined && typeof provider[key] !== 'string') throw new ConfigError('Provider fields must be text.');
@@ -49,12 +51,12 @@ export function validateDownloadConfig(input: unknown): DownloadConfig {
   for (const key of ['pageSize', 'maxTickets', 'maxDurationSeconds'] as const) {
     if (limits[key] !== undefined && typeof limits[key] !== 'number') throw new ConfigError('Download limits must be positive integers.');
   }
-  const config = { schemaVersion: 2, provider: { ...provider, scope: { ...scope } }, output: value.output ?? 'knowledge/contextory',
+  const config = { schemaVersion: 2, provider: { ...provider, scope: { ...scope } }, downloadDirectory,
     limits: { pageSize: limits.pageSize ?? 50, maxTickets: limits.maxTickets ?? 10_000_000, maxDurationSeconds: limits.maxDurationSeconds ?? 604800 } } as DownloadConfig;
   downloadAdapterConfig(config);
   return config;
 }
-/** Read safely and bounded; schema detection never writes or falls back on invalid input. */
+/** Read safely and bounded; validation never writes or falls back on invalid input. */
 export function readDownloadConfigInput(configPath = DEFAULT_CONFIG_FILE, cwd = process.cwd()): { value: unknown; root: string } {
   try {
     if (!configPath || /[\u0000-\u001f\u007f]/u.test(configPath)) throw new ConfigError('Choose a safe JSON configuration path.');
@@ -77,14 +79,15 @@ export function readDownloadConfigInput(configPath = DEFAULT_CONFIG_FILE, cwd = 
 export function loadDownloadConfig(configPath = DEFAULT_CONFIG_FILE, cwd = process.cwd()): { config: DownloadConfig; root: string } {
   const { value, root } = readDownloadConfigInput(configPath, cwd);
   const config = validateDownloadConfig(value);
-  if (pathsOverlap(config.output, basename(configPath))) throw new ConfigError('Configuration collides with the download directory.');
-  assertSafePath(resolve(root, config.output), 'directory');
+  if (pathsOverlap(config.downloadDirectory, basename(configPath))) throw new ConfigError('Configuration collides with the download directory.');
+  assertSafePath(resolve(root, config.downloadDirectory), 'directory');
   return { config, root };
 }
 /** Credential labels and operational limits do not alter source identity or exported content. */
 export function downloadBinding(config: DownloadConfig): string {
-  const p = validateDownloadConfig(config).provider;
+  const validated = validateDownloadConfig(config);
+  const p = validated.provider;
   return createHash('sha256').update(JSON.stringify({ schemaVersion: 2, name: p.name, instance: p.instance,
     siteUrl: p.siteUrl === undefined ? null : new URL(p.siteUrl).origin, scope: { kind: p.scope.kind, value: p.scope.value },
-    acceptanceCriteriaField: p.acceptanceCriteriaField ?? null, output: config.output })).digest('hex');
+    acceptanceCriteriaField: p.acceptanceCriteriaField ?? null, downloadDirectory: validated.downloadDirectory })).digest('hex');
 }

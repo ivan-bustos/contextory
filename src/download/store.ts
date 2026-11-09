@@ -1,17 +1,32 @@
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { assertSafePath } from '../config/files.js';
 import { assertNormalizedTicket } from '../core/validation.js';
 import { canonicalJson, isTimestamp } from '../core/evidence.js';
 import { sourceIdentityKey } from '../core/model.js';
 import type { NormalizedTicket, SourceIdentity } from '../core/model.js';
 import { StateError, validateDiscovery } from '../state/schema.js';
 import type { Discovery } from '../state/schema.js';
-import { durableReplace, exists, readPrivateFile, removeAbandonedLock, RunLock, safeDirectory } from '../state/files.js';
+import { durableReplace, exists, readPrivateFile, removeAbandonedLock, RunLock, safeDirectory, syncDirectory } from '../state/files.js';
 import { downloadBinding } from './config.js';
 import type { DownloadConfig } from './config.js';
 
-export interface DownloadEnvelope { schemaVersion: 1; id: string; revision: string; ticket: NormalizedTicket }
-export interface DownloadRecord { identity: SourceIdentity; revision: string; pending: boolean; superseded?: string[] }
+export interface DownloadEnvelope {
+  schemaVersion: 2;
+  id: string;
+  revision: string;
+  downloadedAt: string;
+  conversion: { status: 'awaiting-conversion' | 'converted'; reason: 'new' | 'updated' };
+  ticket: NormalizedTicket;
+}
+export interface DownloadRecord {
+  identity: SourceIdentity;
+  revision: string;
+  downloadedAt: string;
+  readStartedAt: string;
+  sourceUpdatedAt?: string;
+  fingerprint: string;
+}
 export interface DownloadScan {
   cursor?: string;
   candidateCheckpoint?: string;
@@ -22,18 +37,22 @@ export interface DownloadScan {
   cursors: string[];
 }
 export interface DownloadState {
-  schemaVersion: 1;
+  schemaVersion: 2;
   binding: string;
   initializedAt: string;
   checkpoint?: string;
   scan?: DownloadScan;
   tickets: Record<string, DownloadRecord>;
+  /** Durable intent disambiguates an interrupted replace from a user-edited file. */
+  write?: { id: string; record: DownloadRecord };
 }
 export const digest = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 export const ticketId = (identity: SourceIdentity): string => digest(sourceIdentityKey(identity));
-export const downloadDirectory = (root: string): string => join(root, '.contextory', 'download');
+/** Separate private namespace: previous files are never migrated, removed, or adopted. */
+export const downloadDirectory = (root: string): string => join(root, '.contextory', 'download-v2');
 const hash = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
-const fail = (): never => { throw new StateError('invalid-download-state', 'Download state is invalid or differs from this configuration. No state was reset.'); };
+const utc = (value: unknown): value is string => isTimestamp(value) && new Date(value).toISOString() === value;
+const fail = (): never => { throw new StateError('invalid-download-state', 'Download state or JSON is missing, changed, unsafe, or differs from this configuration. No files were reset.'); };
 function object(value: unknown, keys?: readonly string[]): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) return fail();
   if (keys && Object.keys(value).some(key => !keys.includes(key))) return fail();
@@ -47,42 +66,49 @@ export function hashTicket(ticket: NormalizedTicket): string {
     : value !== null && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([key]) => !['observedAt', 'contentHash'].includes(key)).map(([key, child]) => [key, omitObservation(child)])) : value;
   return digest(canonicalJson(omitObservation(ticket)));
 }
-export function inboxPath(root: string, id: string, revision: string): string {
-  if (!hash(id) || !hash(revision)) return fail();
-  return join(downloadDirectory(root), 'inbox', `${id}-${revision}.json`);
+export function ticketPath(root: string, config: DownloadConfig, id: string): string {
+  if (!hash(id)) return fail();
+  return join(root, config.downloadDirectory, `${id}.json`);
+}
+export function hasDownloadState(root: string): boolean {
+  const path = join(downloadDirectory(root), 'state.json');
+  assertSafePath(path, 'file');
+  return exists(path);
 }
 export function readEnvelope(path: string): DownloadEnvelope {
   try {
-    const item = object(JSON.parse(readPrivateFile(path)), ['schemaVersion', 'id', 'revision', 'ticket']);
-    if (item.schemaVersion !== 1 || !hash(item.id) || !hash(item.revision)) return fail();
+    const item = object(JSON.parse(readPrivateFile(path)), ['schemaVersion', 'id', 'revision', 'downloadedAt', 'conversion', 'ticket']);
+    const conversion = object(item.conversion, ['status', 'reason']);
+    if (item.schemaVersion !== 2 || !hash(item.id) || !hash(item.revision) || !utc(item.downloadedAt)
+      || !['awaiting-conversion', 'converted'].includes(String(conversion.status)) || !['new', 'updated'].includes(String(conversion.reason))) return fail();
     assertNormalizedTicket(item.ticket);
     if (ticketId(item.ticket.identity) !== item.id || hashTicket(item.ticket) !== item.revision) return fail();
     return item as unknown as DownloadEnvelope;
   } catch { return fail(); }
 }
-export function writeEnvelope(root: string, envelope: DownloadEnvelope): void {
-  const path = inboxPath(root, envelope.id, envelope.revision);
-  if (exists(path)) {
-    const existing = readEnvelope(path);
-    if (existing.id !== envelope.id || existing.revision !== envelope.revision) return fail();
-    return;
-  }
-  durableReplace(path, `${canonicalJson(envelope)}\n`, 'checkpoint');
+/** Only conversion.status may be changed by the external conversion consumer. */
+export function envelopeFingerprint(envelope: DownloadEnvelope): string {
+  return digest(canonicalJson({ ...envelope, conversion: { reason: envelope.conversion.reason } }));
+}
+export function readTrackedEnvelope(root: string, config: DownloadConfig, id: string, record: DownloadRecord): DownloadEnvelope {
+  const envelope = readEnvelope(ticketPath(root, config, id));
+  if (envelope.id !== id || envelope.revision !== record.revision || envelope.downloadedAt !== record.downloadedAt
+    || envelopeFingerprint(envelope) !== record.fingerprint) return fail();
+  return envelope;
 }
 export function readDownloadState(root: string, config: DownloadConfig): DownloadState {
   try {
-    const value = object(JSON.parse(readPrivateFile(join(downloadDirectory(root), 'state.json'))), ['schemaVersion', 'binding', 'initializedAt', 'checkpoint', 'scan', 'tickets']);
-    if (value.schemaVersion !== 1 || value.binding !== downloadBinding(config) || !isTimestamp(value.initializedAt)
+    const value = object(JSON.parse(readPrivateFile(join(downloadDirectory(root), 'state.json'))), ['schemaVersion', 'binding', 'initializedAt', 'checkpoint', 'scan', 'tickets', 'write']);
+    if (value.schemaVersion !== 2 || value.binding !== downloadBinding(config) || !utc(value.initializedAt)
       || (value.checkpoint !== undefined && !token(value.checkpoint))) return fail();
-    const tickets = object(value.tickets);
-    for (const [id, raw] of Object.entries(tickets)) {
-      const entry = object(raw, ['identity', 'revision', 'pending', 'superseded']);
+    const validateRecord = (id: string, raw: unknown): void => {
+      const entry = object(raw, ['identity', 'revision', 'downloadedAt', 'readStartedAt', 'sourceUpdatedAt', 'fingerprint']);
       const identity = validateDiscovery({ identity: entry.identity }).identity;
-      if (!hash(id) || ticketId(identity) !== id || !hash(entry.revision) || typeof entry.pending !== 'boolean'
-        || identity.connector !== config.provider.name || identity.instance !== config.provider.instance
-        || entry.superseded !== undefined && (!Array.isArray(entry.superseded) || !entry.superseded.every(hash)
-          || new Set(entry.superseded).size !== entry.superseded.length || entry.superseded.includes(entry.revision))) return fail();
-    }
+      if (!hash(id) || ticketId(identity) !== id || !hash(entry.revision) || !hash(entry.fingerprint)
+        || !utc(entry.downloadedAt) || !utc(entry.readStartedAt) || entry.sourceUpdatedAt !== undefined && !isTimestamp(entry.sourceUpdatedAt)
+        || identity.connector !== config.provider.name || identity.instance !== config.provider.instance) return fail();
+    };
+    for (const [id, raw] of Object.entries(object(value.tickets))) validateRecord(id, raw);
     if (value.scan !== undefined) {
       const scan = object(value.scan, ['cursor', 'candidateCheckpoint', 'done', 'coverage', 'pending', 'seen', 'cursors']);
       if (typeof scan.done !== 'boolean' || typeof scan.coverage !== 'boolean' || !Array.isArray(scan.pending)
@@ -96,14 +122,62 @@ export function readDownloadState(root: string, config: DownloadConfig): Downloa
         pendingIds.add(id);
       }
     }
+    if (value.write !== undefined) {
+      const write = object(value.write, ['id', 'record']);
+      if (!hash(write.id)) return fail();
+      validateRecord(write.id, write.record);
+      const state = value as unknown as DownloadState;
+      if (!state.scan?.pending.some(item => ticketId(item.identity) === write.id)) return fail();
+    }
     return value as unknown as DownloadState;
   } catch { return fail(); }
 }
 export function writeDownloadState(root: string, state: DownloadState): void {
   durableReplace(join(downloadDirectory(root), 'state.json'), `${canonicalJson(state)}\n`, 'checkpoint');
 }
-/** Short cross-process transaction lock shared by downloads and offline acknowledgment. */
-export function withDownloadLock<T>(root: string, action: () => T, recoverLocks = false): T {
+function finishWrite(state: DownloadState): void {
+  const write = state.write!;
+  state.tickets[write.id] = write.record;
+  state.scan!.pending = state.scan!.pending.filter(item => ticketId(item.identity) !== write.id);
+  delete state.write;
+}
+/** Replay only the exact journaled file, or retry a replace that never happened. Must hold the state lock. */
+export function recoverDownloadWrite(root: string, config: DownloadConfig, state: DownloadState): boolean {
+  if (!state.write) return false;
+  const { id, record } = state.write; const prior = state.tickets[id];
+  const path = ticketPath(root, config, id);
+  if (exists(path)) {
+    const envelope = readEnvelope(path);
+    if (envelopeFingerprint(envelope) === record.fingerprint) {
+      // A prior rename may have succeeded while its directory fsync failed.
+      syncDirectory(dirname(path));
+      finishWrite(state); writeDownloadState(root, state); return true;
+    }
+    if (!prior) return fail();
+    readTrackedEnvelope(root, config, id, prior);
+  } else if (prior) return fail();
+  delete state.write; writeDownloadState(root, state);
+  return false;
+}
+/** Journal, durable replace, then checkpoint. Never overwrite an untracked or edited file. Must hold the state lock. */
+export function persistDownloadedEnvelope(root: string, config: DownloadConfig, state: DownloadState, envelope: DownloadEnvelope,
+  readStartedAt: string, sourceUpdatedAt?: string): void {
+  if (state.write || !state.scan?.pending.some(item => ticketId(item.identity) === envelope.id)) return fail();
+  const prior = state.tickets[envelope.id]; const path = ticketPath(root, config, envelope.id);
+  const verifyPrior = (): void => {
+    if (prior) readTrackedEnvelope(root, config, envelope.id, prior);
+    else if (exists(path)) fail();
+  };
+  verifyPrior();
+  state.write = { id: envelope.id, record: { identity: envelope.ticket.identity, revision: envelope.revision,
+    downloadedAt: envelope.downloadedAt, readStartedAt, fingerprint: envelopeFingerprint(envelope),
+    ...(sourceUpdatedAt === undefined ? {} : { sourceUpdatedAt }) } };
+  writeDownloadState(root, state);
+  durableReplace(path, `${canonicalJson(envelope)}\n`, 'checkpoint', point => { if (point === 'before-rename') verifyPrior(); });
+  finishWrite(state); writeDownloadState(root, state);
+}
+/** Short cross-process transaction lock. Offline conversion must not overlap a download run. */
+export function withDownloadLock<T>(root: string, action: () => T, recoverLocks = true): T {
   const directory = downloadDirectory(root); safeDirectory(directory);
   const path = join(directory, 'state.lock');
   if (recoverLocks) removeAbandonedLock(path);

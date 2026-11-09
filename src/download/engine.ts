@@ -9,7 +9,7 @@ import type { SyncSource } from '../sync/source.js';
 import { downloadBinding } from './config.js';
 import type { DownloadConfig } from './config.js';
 import { sanitizeDownloadTicket } from './sanitize.js';
-import { digest, downloadDirectory, hashTicket, inboxPath, readDownloadState, readEnvelope, ticketId, withDownloadLock, writeDownloadState, writeEnvelope } from './store.js';
+import { digest, downloadDirectory, hasDownloadState, hashTicket, persistDownloadedEnvelope, readDownloadState, readTrackedEnvelope, recoverDownloadWrite, ticketId, withDownloadLock, writeDownloadState } from './store.js';
 import type { DownloadScan, DownloadState } from './store.js';
 
 export interface DownloadProgress {
@@ -30,56 +30,66 @@ interface DownloadOptions {
 function verifySource(config: DownloadConfig, source: SyncSource): void {
   if (source.id !== config.provider.name || source.instance !== config.provider.instance) throw new StateError('source-mismatch', 'The provider does not match this download configuration.');
 }
-export function initializeDownload({ root, config, source, signal }: DownloadOptions): { status: 'initialized' } {
+/** Start creates only private state and the configured JSON directory. */
+function initializeDownload({ root, config, source, signal }: DownloadOptions): void {
   verifySource(config, source);
-  if (signal?.aborted) throw new StateError('init-interrupted', 'Initialization was interrupted; provider validation did not finish.');
+  if (signal?.aborted) throw new StateError('download-interrupted', 'Download was interrupted before it started.');
+  downloadBinding(config);
   const runtime = join(root, '.contextory');
   assertSafePath(runtime, 'directory');
-  for (const directory of [join(root, config.output, 'generated'), join(root, config.output, 'notes')]) assertSafePath(directory, 'directory');
+  assertSafePath(join(root, config.downloadDirectory), 'directory');
   safeDirectory(runtime);
-  const ignore = join(runtime, '.gitignore');
-  if (exists(ignore) && readPrivateFile(ignore) !== '*\n') throw new StateError('runtime-ignore', 'Private runtime ignore protection differs. Review it before initializing.');
-  if (!exists(ignore)) durableReplace(ignore, '*\n', 'checkpoint');
-  return withDownloadLock(root, () => {
-    const path = join(downloadDirectory(root), 'state.json');
-    if (exists(path)) readDownloadState(root, config);
-    for (const directory of [join(root, config.output, 'generated'), join(root, config.output, 'notes'), join(downloadDirectory(root), 'inbox'), join(downloadDirectory(root), 'receipts')]) safeDirectory(directory);
-    if (!exists(path)) writeDownloadState(root, { schemaVersion: 1, binding: downloadBinding(config), initializedAt: new Date().toISOString(), tickets: {}, scan: newScan() });
-    return { status: 'initialized' };
+  withDownloadLock(root, () => {
+    const ignore = join(runtime, '.gitignore');
+    if (exists(ignore) && readPrivateFile(ignore) !== '*\n') throw new StateError('runtime-ignore', 'Private runtime ignore protection differs. Review it before starting.');
+    if (!exists(ignore)) durableReplace(ignore, '*\n', 'checkpoint');
+    if (hasDownloadState(root)) readDownloadState(root, config);
+    safeDirectory(join(root, config.downloadDirectory));
+    if (!hasDownloadState(root)) writeDownloadState(root, { schemaVersion: 2, binding: downloadBinding(config), initializedAt: new Date().toISOString(), tickets: {}, scan: newScan() });
   });
+}
+function pendingCount(root: string, config: DownloadConfig, state: DownloadState, strict: boolean): number {
+  let pending = 0;
+  for (const [id, record] of Object.entries(state.tickets)) {
+    try { if (readTrackedEnvelope(root, config, id, record).conversion.status === 'awaiting-conversion') pending++; }
+    catch (error) { if (strict) throw error; pending++; }
+  }
+  return pending;
 }
 export function readDownloadStatus(root: string, config: DownloadConfig): DownloadProgress {
   const state = readDownloadState(root, config);
   return { status: state.scan ? 'incomplete' : 'complete', downloaded: 0, unchanged: 0,
-    pending: Object.values(state.tickets).filter(item => item.pending).length,
-    failed: 0, discovered: state.scan?.seen.length ?? 0 };
+    pending: pendingCount(root, config, state, true), failed: 0, discovered: state.scan?.seen.length ?? 0 };
 }
 const newScan = (): DownloadScan => ({ done: false, coverage: true, pending: [], seen: [], cursors: [] });
-/** At-least-once reads; the provider watermark advances only after every durable inbox write. */
+/** At-least-once reads; the provider watermark advances only after every durable JSON write. */
 export async function runDownload(options: DownloadOptions & {
   mode: 'start' | 'resume';
   onProgress?: (progress: DownloadProgress) => void;
 }): Promise<DownloadProgress> {
   const { root, config, source, signal } = options;
   verifySource(config, source);
-  readDownloadState(root, config); // No implicit initialization or reset.
+  if (options.mode === 'start') initializeDownload(options);
+  readDownloadState(root, config); // Resume never initializes missing work or resets existing state.
   const lockPath = join(downloadDirectory(root), 'run.lock');
-  if (options.recoverLocks) removeAbandonedLock(lockPath);
+  if (options.recoverLocks !== false) removeAbandonedLock(lockPath);
   const runLock = new RunLock(lockPath);
   let downloaded = 0; let unchanged = 0; let attempts = 0; let failures = 0;
   const tried = new Set<string>(); const began = Date.now();
   const mutate = <T>(change: (state: DownloadState) => T): T => withDownloadLock(root, () => {
     runLock.assertActive(); const state = readDownloadState(root, config);
+    if (recoverDownloadWrite(root, config, state)) downloaded++;
     const result = change(state); writeDownloadState(root, state); return result;
   }, options.recoverLocks);
   const report = (status: DownloadProgress['status']): DownloadProgress => {
     const state = readDownloadState(root, config);
-    const result = { status, downloaded, unchanged, pending: Object.values(state.tickets).filter(item => item.pending).length,
+    const result = { status, downloaded, unchanged, pending: pendingCount(root, config, state, false),
       failed: failures, discovered: state.scan?.seen.length ?? downloaded + unchanged };
     options.onProgress?.(result); return result;
   };
   const stopped = (): boolean => signal?.aborted === true || Date.now() - began >= config.limits.maxDurationSeconds * 1000 || attempts >= config.limits.maxTickets;
   try {
+    mutate(state => { pendingCount(root, config, state, true); }); // Recover first, then verify every tracked file before discovery.
     const initial = readDownloadState(root, config);
     if (!initial.scan && options.mode === 'resume') return report('complete');
     if (!initial.scan || initial.scan.done && !initial.scan.coverage && initial.scan.pending.length === 0) mutate(state => { state.scan = newScan(); });
@@ -87,6 +97,7 @@ export async function runDownload(options: DownloadOptions & {
       const state = readDownloadState(root, config); const scan = state.scan!;
       if (scan.done && scan.pending.length === 0 && scan.coverage) {
         mutate(current => {
+          pendingCount(root, config, current, true);
           if (current.scan!.candidateCheckpoint !== undefined) current.checkpoint = current.scan!.candidateCheckpoint;
           delete current.scan;
         });
@@ -97,23 +108,38 @@ export async function runDownload(options: DownloadOptions & {
       if (item) {
         const id = ticketId(item.identity); tried.add(id); attempts++;
         try {
+          const readStartedAt = new Date().toISOString();
           const raw = await source.read(item.identity, signal === undefined ? {} : { signal });
+          const downloadedAt = new Date().toISOString();
           if (sourceIdentityKey(raw.identity) !== sourceIdentityKey(item.identity)) throw new StateError('identity-mismatch', 'A provider returned a different ticket identity.');
           const ticket = sanitizeDownloadTicket(raw); const revision = hashTicket(ticket);
+          const ticketUpdatedAt = 'value' in ticket.updatedAt ? ticket.updatedAt.value : undefined;
+          // Do not checkpoint a stale read that contradicts the discovery version.
+          if (item.sourceUpdatedAt !== undefined && ticketUpdatedAt !== undefined && Date.parse(item.sourceUpdatedAt) > Date.parse(ticketUpdatedAt)) {
+            throw new StateError('stale-source-read', 'The ticket read is older than discovery. It will be retried without advancing the checkpoint.');
+          }
+          const sourceUpdatedAt = ticketUpdatedAt ?? item.sourceUpdatedAt;
           mutate(current => {
             const prior = current.tickets[id];
-            if (prior?.revision === revision) {
-              // A pending file must still exist and match. Never treat a missing file as converted.
-              if (prior.pending) readEnvelope(inboxPath(root, id, revision));
+            if (prior) {
+              readTrackedEnvelope(root, config, id, prior);
+              if (sourceUpdatedAt !== undefined && prior.sourceUpdatedAt !== undefined && Date.parse(sourceUpdatedAt) < Date.parse(prior.sourceUpdatedAt)) {
+                throw new StateError('stale-source-read', 'The ticket read is older than the last download. It will be retried without advancing the checkpoint.');
+              }
+            }
+            // A newly observed update during a prior read is significant too. Known future
+            // timestamps are remembered rather than causing endless clock-skew rewrites.
+            const newerSource = prior && sourceUpdatedAt !== undefined
+              && Date.parse(sourceUpdatedAt) > Math.min(Date.parse(prior.downloadedAt), Date.parse(prior.readStartedAt))
+              && (prior.sourceUpdatedAt === undefined || Date.parse(sourceUpdatedAt) > Date.parse(prior.sourceUpdatedAt));
+            if (prior?.revision === revision && !newerSource) {
+              current.scan!.pending = current.scan!.pending.filter(pending => ticketId(pending.identity) !== id);
               unchanged++;
             } else {
-              writeEnvelope(root, { schemaVersion: 1, id, revision, ticket });
-              const superseded = [...new Set([...(prior?.superseded ?? []),
-                ...(prior && (prior.pending || exists(inboxPath(root, id, prior.revision))) ? [prior.revision] : [])])].filter(value => value !== revision);
-              current.tickets[id] = { identity: ticket.identity, revision, pending: true,
-                ...(superseded.length ? { superseded } : {}) }; downloaded++;
+              persistDownloadedEnvelope(root, config, current, { schemaVersion: 2, id, revision, downloadedAt,
+                conversion: { status: 'awaiting-conversion', reason: prior ? 'updated' : 'new' }, ticket }, readStartedAt, sourceUpdatedAt);
+              downloaded++;
             }
-            current.scan!.pending = current.scan!.pending.filter(pending => ticketId(pending.identity) !== id);
           });
         } catch {
           if (signal?.aborted) return report('paused');
@@ -125,6 +151,7 @@ export async function runDownload(options: DownloadOptions & {
       if (scan.done) {
         if (scan.pending.length || !scan.coverage) return report('incomplete');
         mutate(current => {
+          pendingCount(root, config, current, true);
           if (current.scan!.candidateCheckpoint !== undefined) current.checkpoint = current.scan!.candidateCheckpoint;
           delete current.scan;
         });
@@ -141,13 +168,20 @@ export async function runDownload(options: DownloadOptions & {
             || page.checkpoint !== undefined && !validToken(page.checkpoint)) throw new StateError('cursor-loop', 'Provider pagination returned an invalid or repeated cursor. The checkpoint was not advanced.');
           for (const raw of page.items) {
             // Persist no provider display values except an allowlisted ticket key.
-            const item = validateDiscovery({ identity: raw.identity });
+            const item = validateDiscovery({ identity: raw.identity, ...(raw.sourceUpdatedAt === undefined ? {} : { sourceUpdatedAt: raw.sourceUpdatedAt }) });
             assertSafeOutputContent(sourceIdentityKey(item.identity));
             if (item.identity.connector !== source.id || item.identity.instance !== source.instance) throw new StateError('source-mismatch', 'Provider discovery returned a foreign identity.');
             const id = ticketId(item.identity);
-            if (active.seen.includes(id)) continue;
+            if (active.seen.includes(id)) {
+              const waiting = active.pending.find(entry => ticketId(entry.identity) === id);
+              const known = waiting?.sourceUpdatedAt ?? current.tickets[id]?.sourceUpdatedAt;
+              if (item.sourceUpdatedAt === undefined || known !== undefined && Date.parse(item.sourceUpdatedAt) <= Date.parse(known)) continue;
+              if (waiting) active.pending = active.pending.filter(entry => ticketId(entry.identity) !== id);
+            } else active.seen.push(id);
             const key = safeTicketKey(raw.sourceKey);
-            active.pending.push({ identity: item.identity, ...(key === undefined ? {} : { sourceKey: key }) }); active.seen.push(id);
+            active.pending.push({ ...item, ...(key === undefined ? {} : { sourceKey: key }) });
+            // A later discovery version may retry the same identity within this scan.
+            tried.delete(id);
           }
           active.coverage = active.coverage && page.complete !== false;
           if (page.checkpoint !== undefined) active.candidateCheckpoint = page.checkpoint;
