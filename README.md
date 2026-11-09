@@ -1,83 +1,70 @@
 # Contextory
 
-Portable, source-linked requirements knowledge. Jira Cloud is the first adapter under development. [Roadmap](https://github.com/ivan-bustos/contextory/issues/1).
+Contextory is a CLI tool that downloads Jira content into local JSON files.
 
-## Simple workflow
+This is the simplified product contract. The current build still needs the changes
+listed in [Current build](docs/simple-workflow.md), including a `stop` command.
+This documentation update does not change the implementation.
 
-Save the provider configuration and run `contextory init --provider jira-cloud`
-once, then run `contextory start` to synchronize sanitized ticket JSON locally. The first run
-fetches the configured scope; later runs discover changes incrementally.
+## Three commands
 
-Use the bundled [offline conversion skill](skills/contextory-convert/SKILL.md) in
-Codex, Claude Code, or another OpenAI-compatible harness to create linked OKF files.
-Choose tickets per iteration (default 10). Successfully converted revisions leave
-the inbox only after the offline acknowledgment verifies their saved files. The
-skill never connects to the ticket provider or loads its credentials.
+Run Contextory from the project you want to download Jira content into:
 
-See the [simple workflow guide](docs/simple-workflow.md). Existing schema-version 1
-commands remain supported; this workflow uses a separate version 2 configuration.
+- `contextory start`: start a download, or check for updates after it finishes.
+- `contextory resume`: continue an interrupted or incomplete download.
+- `contextory stop`: stop safely, keeping downloaded files and progress for resume.
+  **Not implemented yet.**
 
-## Status
+The intended workflow needs no separate initialization command. Contextory's job
+ends at JSON files. AI conversion, OKF generation and local search are outside
+this CLI's scope.
 
-Current build: a bounded, resumable local export preview, with durable queues,
-protected writes, incremental Jira change discovery, conservative reconciliation,
-and portable source-linked OKF bundles with exact versioned evidence archives.
-Deterministic local retrieval searches those archives without Jira or AI. The synthetic fixture CLI runs without
-credentials or AI. See the [first-export guide](docs/first-export.md),
-[bounded sync commands](docs/sync.md), and [acceptance evidence](docs/phase-one-evidence.md).
+## One configuration file
 
-The Jira CLI uses local Atlassian email + scoped API-token authentication and
-bounded sync/resume directly against Atlassian, with no Contextory server.
-Supply `CONTEXTORY_JIRA_EMAIL` and `CONTEXTORY_JIRA_API_TOKEN` at run time through
-your environment or password manager, then run sync. No separate credential-reference
-setup is needed; custom environment references remain an advanced option.
-Credentials are never saved. See [Jira authentication](docs/jira-authentication.md).
-**Live-account acceptance remains unverified:** deterministic/mock/package tests
-do not replace the real-account acceptance required by
-[#17](https://github.com/ivan-bustos/contextory/issues/17).
-No package has been published.
+All configuration must come from `contextory.config.json` in the project where
+Contextory is run. No setup wizard, alternate config path or configuration flags
+are part of the intended interface.
 
-## Develop and verify
+The existing build accepts these non-secret Jira settings:
 
-Use Node.js 24 LTS and npm. CI covers Node 24 on Linux, macOS and Windows.
-
-```sh
-npm ci --ignore-scripts
-npm run check
-node dist/cli/main.js --help
-node dist/cli/main.js --version
+```json
+{
+  "schemaVersion": 2,
+  "provider": {
+    "name": "jira-cloud",
+    "instance": "your-jira-cloud-id",
+    "siteUrl": "https://your-team.atlassian.net",
+    "scope": { "kind": "project", "value": "DEMO" }
+  }
+}
 ```
 
-`check` runs whitespace lint, strict type checks, build/tests, an allowlisted
-package-content check, and execution of a locally packed artifact via npm exec
-(the npx-compatible path). All inputs are synthetic; Jira/AI credentials are not
-needed. The packing test uses a temporary directory and deletes it afterward.
-Separate commands: `build`, `lint`, `typecheck`, `test`, `pack:check`.
+Use the actual Atlassian cloud ID for `instance`. To select tickets with JQL,
+replace `scope` with `{ "kind": "jql", "value": "project = DEMO" }`.
+Optional `provider.acceptanceCriteriaField` selects an exact Jira field ID, such
+as `customfield_12345`, to retain as acceptance criteria.
+Optional `limits` sets `pageSize`, `maxTickets` and `maxDurationSeconds`.
 
-[Accepted foundation](docs/decisions/0001-foundation.md) ·
-[CLI and architecture](docs/architecture.md) ·
-[OKF profile](docs/okf-profile.md) ·
-[Connector contract](docs/connector-contract.md) ·
-[Adapter development and conformance](docs/adapter-development.md) ·
-[Local retrieval and exact evidence](docs/retrieval.md) ·
-[Initialization/configuration](docs/configuration.md) ·
-[Jira retrieval](docs/jira-retrieval.md) ·
-[Jira normalization](docs/jira-normalization.md) ·
-[Authentication decision and history](docs/decisions/0002-jira-authentication-proposal.md) ·
-[Local Jira authentication](docs/jira-authentication.md) ·
-[Relationships](docs/relationships.md) ·
-[Durable sync state](docs/sync-state.md) ·
-[Output recovery](docs/output-recovery.md) ·
-[Normalized snapshot export](docs/snapshot-export.md) ·
-[Incremental detection](docs/incremental-sync.md) ·
-[Reconciliation](docs/reconciliation.md) ·
-[First-export guide and release checklist](docs/first-export.md)
+**File-only configuration is not complete:** the current build still reads Jira
+credentials from environment variables and rejects inline credentials. The
+credential schema and secure handling need implementation before this file can
+be the only configuration source. Do not put tokens in this example or commit
+credentials to Git.
 
-## Safety boundaries
+## JSON files
 
-Runtime state under `.contextory/` and credentials stay out of Git and packages.
-Knowledge output is configurable and explicit. Initialization separates generated
-content and human notes beneath the chosen output folder.
-Attachments are links and metadata only. Contextory never automatically commits
-or pushes a knowledge repository, downloads attachments, or sends source content
-to an AI vendor. Developers control Git and any later publication.
+Today, downloads are saved under `.contextory/download/inbox/` in the project.
+Each file contains a ticket's identity, revision and normalized Jira content:
+title, description, status, timestamps, comments, relationships, attachment links
+and configured acceptance criteria. Attachment binaries and unmapped custom
+fields are not downloaded. This is not a raw Jira backup.
+
+Only content visible to the Jira account and selected by the project or JQL is
+included. Known sensitive patterns are filtered, but private information can
+remain in ticket text. Review files before sharing them. Keep `.contextory/`
+private and do not edit or remove its files while a download is running.
+
+## Working on Contextory
+
+[Current build and remaining changes](docs/simple-workflow.md) ·
+[Development and checks](docs/development.md)
