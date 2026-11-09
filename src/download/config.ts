@@ -4,6 +4,7 @@ import { basename, dirname, resolve, sep } from 'node:path';
 import { ConfigError, createConfig, DEFAULT_CONFIG_FILE, pathsOverlap, validateRelativePath } from '../config/index.js';
 import type { ContextoryConfig } from '../config/index.js';
 import { assertSafePath } from '../config/files.js';
+import { assertConfigSchema, SchemaValidationError } from '../schema/validation.js';
 
 export interface DownloadConfig {
   readonly schemaVersion: 2;
@@ -34,6 +35,11 @@ export function downloadAdapterConfig(config: DownloadConfig): ContextoryConfig 
     maxDurationSeconds: config.limits.maxDurationSeconds });
 }
 export function validateDownloadConfig(input: unknown): DownloadConfig {
+  try { assertConfigSchema(input); }
+  catch (error) {
+    if (error instanceof SchemaValidationError) throw new ConfigError(error.message);
+    throw error;
+  }
   const value = object(input, ['schemaVersion', 'provider', 'downloadDirectory', 'limits']);
   if (value.schemaVersion !== 2) throw new ConfigError('Download configuration requires schemaVersion 2.');
   const provider = object(value.provider, ['name', 'instance', 'siteUrl', 'scope', 'credentialReference', 'acceptanceCriteriaField']);

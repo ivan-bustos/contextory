@@ -97,4 +97,4 @@ paths, active locks and changed source/directory bindings fail safely. Do not de
 checkpoints or ticket files to clear an error. A verified abandoned same-host lock
 can be recovered automatically after a process crash.
 
-[Development and checks](docs/development.md)
+[JSON schemas and examples](docs/json-schemas.md) · [Development and checks](docs/development.md)

@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 2,
+  "provider": {
+    "name": "jira-cloud",
+    "instance": "your-jira-cloud-id",
+    "siteUrl": "https://example.atlassian.net",
+    "scope": {
+      "kind": "project",
+      "value": "DEMO"
+    }
+  },
+  "downloadDirectory": "downloads/jira"
+}

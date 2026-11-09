@@ -1,0 +1,214 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/ivan-bustos/contextory/main/schemas/contextory.config.schema.json",
+  "title": "Contextory download configuration",
+  "description": "Version 2 configuration for downloading provider records as JSON. Credentials belong in environment variables, never in this file. This schema describes structure and portable path syntax; the CLI also validates normalized URLs, filesystem safety, configuration/output collisions, and runtime string limits. JSON Schema lengths count Unicode code points; the CLI's string limits count UTF-16 code units.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "provider", "downloadDirectory"],
+  "properties": {
+    "schemaVersion": {
+      "const": 2,
+      "description": "Configuration version; only version 2 is accepted."
+    },
+    "provider": {
+      "description": "One supported provider and its explicit source scope. Provider-specific fields are not interchangeable.",
+      "oneOf": [
+        { "$ref": "#/$defs/jiraProvider" },
+        { "$ref": "#/$defs/fixtureProvider" }
+      ]
+    },
+    "downloadDirectory": {
+      "$ref": "#/$defs/downloadDirectory"
+    },
+    "limits": {
+      "description": "Optional download bounds. Omitted fields use the documented defaults; JSON Schema default annotations do not themselves fill in values.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pageSize": {
+          "description": "Maximum records requested per provider discovery page.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 50
+        },
+        "maxTickets": {
+          "description": "Maximum tickets processed during a download invocation.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000000,
+          "default": 10000000
+        },
+        "maxDurationSeconds": {
+          "description": "Maximum download duration in seconds; 604800 seconds is seven days.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 604800,
+          "default": 604800
+        }
+      }
+    }
+  },
+  "$defs": {
+    "singleLineText": {
+      "description": "Nonblank text without ASCII control characters or DEL.",
+      "type": "string",
+      "minLength": 1,
+      "allOf": [
+        { "pattern": "\\S" },
+        { "pattern": "^[^\\u0000-\\u001f\\u007f]*$" }
+      ]
+    },
+    "instance": {
+      "$ref": "#/$defs/singleLineText",
+      "type": "string",
+      "description": "Stable provider instance identifier, separate from a mutable site URL. Leading and trailing whitespace are forbidden.",
+      "maxLength": 255,
+      "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+    },
+    "jiraSiteUrl": {
+      "$ref": "#/$defs/singleLineText",
+      "type": "string",
+      "description": "HTTPS Jira Cloud tenant origin, for example https://example.atlassian.net. The CLI parses and normalizes this URL, then requires a single tenant label under atlassian.net, no credentials, no nondefault port, and a root path. The schema intentionally permits equivalent URL spellings accepted by that parser rather than imposing a narrower canonical spelling. Query, fragment, backslash, and surrounding whitespace are forbidden.",
+      "maxLength": 2048,
+      "allOf": [
+        { "pattern": "^[hH][tT][tT][pP][sS]:[^?#\\\\]*$" },
+        { "pattern": "^\\S(?:[\\s\\S]*\\S)?$" }
+      ],
+      "examples": ["https://example.atlassian.net"]
+    },
+    "jiraProjectScope": {
+      "description": "Select exactly one Jira project by project key. Use JQL for other selectors.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "value"],
+      "properties": {
+        "kind": { "const": "project" },
+        "value": {
+          "type": "string",
+          "maxLength": 32768,
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+        }
+      }
+    },
+    "jiraJqlScope": {
+      "description": "Explicit JQL, preserved as supplied rather than combined with a project filter. Schema validation does not establish whether Jira accepts the query.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "value"],
+      "properties": {
+        "kind": { "const": "jql" },
+        "value": {
+          "description": "Nonblank JQL. Tab, line feed, and carriage return are allowed; other ASCII control characters and DEL are forbidden.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768,
+          "allOf": [
+            { "pattern": "\\S" },
+            { "pattern": "^[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f]*$" }
+          ]
+        }
+      }
+    },
+    "jiraProvider": {
+      "title": "Jira Cloud provider",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "instance", "siteUrl", "scope"],
+      "properties": {
+        "name": { "const": "jira-cloud" },
+        "instance": { "$ref": "#/$defs/instance" },
+        "siteUrl": { "$ref": "#/$defs/jiraSiteUrl" },
+        "scope": {
+          "oneOf": [
+            { "$ref": "#/$defs/jiraProjectScope" },
+            { "$ref": "#/$defs/jiraJqlScope" }
+          ]
+        },
+        "credentialReference": {
+          "description": "Environment-variable prefix only, never a credential value. env:NAME selects NAME_EMAIL and NAME_API_TOKEN. If omitted, the CLI uses CONTEXTORY_JIRA_EMAIL and CONTEXTORY_JIRA_API_TOKEN. Validation does not read or verify credentials.",
+          "type": "string",
+          "pattern": "^env:[A-Za-z_][A-Za-z0-9_]{0,63}$",
+          "default": "env:CONTEXTORY_JIRA",
+          "examples": ["env:CONTEXTORY_JIRA"]
+        },
+        "acceptanceCriteriaField": {
+          "description": "Optional explicit Jira custom-field ID used for acceptance criteria.",
+          "type": "string",
+          "maxLength": 255,
+          "pattern": "^customfield_[0-9]+$",
+          "examples": ["customfield_10016"]
+        }
+      }
+    },
+    "fixtureProvider": {
+      "title": "Synthetic storyboard fixture provider",
+      "description": "Offline synthetic provider. It accepts project scope only and does not accept a site URL or credential reference.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "instance", "scope"],
+      "properties": {
+        "name": { "const": "storyboard-fixture" },
+        "instance": { "$ref": "#/$defs/instance" },
+        "scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "value"],
+          "properties": {
+            "kind": { "const": "project" },
+            "value": {
+              "$ref": "#/$defs/singleLineText",
+              "type": "string",
+              "description": "Synthetic project scope label; unlike Jira project keys, this is not restricted to an alphanumeric key.",
+              "maxLength": 32768
+            }
+          }
+        },
+        "acceptanceCriteriaField": {
+          "$ref": "#/$defs/singleLineText",
+          "type": "string",
+          "description": "Optional synthetic source field label. Jira's customfield_ numeric naming constraint does not apply to this provider.",
+          "maxLength": 255
+        }
+      }
+    },
+    "downloadDirectory": {
+      "description": "Portable directory relative to the configuration file, not the caller's working directory. No absolute paths, empty/dot/parent segments, backslashes, Windows device names, Git/private-runtime segments, forbidden filename characters, or trailing dots/spaces in a segment. The effective maximum is 1014 UTF-16 code units because adapter validation also checks the /generated suffix against its 1024-unit limit. The CLI additionally checks filesystem safety and overlap with the configuration file.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1014,
+      "pattern": "\\S",
+      "allOf": [
+        { "pattern": "^[^\\u0000-\\u001f\\u007f\\\\<>:\"|?*]+$" },
+        { "not": { "pattern": "(^|/)(/|$)" } },
+        { "not": { "pattern": "[. ](/|$)" } },
+        { "not": { "pattern": "(^|/)(\\.[gG][iI][tT]|\\.[cC][oO][nN][tT][eE][xX][tT][oO][rR][yY]|\\.[cC][oO][nN][tT][eE][xX][tT][oO][rR][yY]-[iI][nN][iI][tT]\\.[lL][oO][cC][kKK])(/|$)" } },
+        { "not": { "pattern": "(^|/)([cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][0-9¹²³]|[lL][pP][tT][0-9¹²³])(\\.|/|$)" } }
+      ],
+      "examples": ["downloads/jira", "downloads/fixture"]
+    }
+  },
+  "examples": [
+    {
+      "schemaVersion": 2,
+      "provider": {
+        "name": "jira-cloud",
+        "instance": "example-cloud-id",
+        "siteUrl": "https://example.atlassian.net",
+        "scope": { "kind": "project", "value": "EXAMPLE" }
+      },
+      "downloadDirectory": "downloads/jira"
+    },
+    {
+      "schemaVersion": 2,
+      "provider": {
+        "name": "storyboard-fixture",
+        "instance": "synthetic-team",
+        "scope": { "kind": "project", "value": "demo" }
+      },
+      "downloadDirectory": "downloads/fixture",
+      "limits": { "pageSize": 50, "maxTickets": 1000, "maxDurationSeconds": 300 }
+    }
+  ]
+}

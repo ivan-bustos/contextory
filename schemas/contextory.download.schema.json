@@ -1,0 +1,392 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/ivan-bustos/contextory/main/schemas/contextory.download.schema.json",
+  "title": "Contextory downloaded ticket",
+  "description": "Version 2 download envelope containing one provider-neutral normalized ticket. This is the downloaded file format, not the private download state or a provider's raw response.",
+  "$comment": "The envelope and conversion object reject unknown properties. Normalized objects remain extensible, matching the runtime validator; the download sanitizer removes unrecognized extensions before persistence. Schema validation does not replace runtime checks for matching identities, unique comment/attachment IDs, computed hashes, WHATWG HTTP(S) URL safety, sanitization, or filesystem/state integrity. A validator must enable date-time format validation to check calendar dates.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "id", "revision", "downloadedAt", "conversion", "ticket"],
+  "properties": {
+    "schemaVersion": { "const": 2 },
+    "id": {
+      "$ref": "#/$defs/sha256",
+      "description": "SHA-256 of the JSON-encoded [connector, instance, immutableId] identity tuple. The runtime verifies this value against ticket.identity."
+    },
+    "revision": {
+      "$ref": "#/$defs/sha256",
+      "description": "SHA-256 of the canonical normalized ticket after recursively omitting observedAt and contentHash properties. The runtime verifies this value."
+    },
+    "downloadedAt": {
+      "$ref": "#/$defs/timestamp",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "description": "Download time in canonical UTC ISO 8601 form with exactly three fractional digits, as produced by Date.toISOString()."
+    },
+    "conversion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "reason"],
+      "properties": {
+        "status": {
+          "enum": ["awaiting-conversion", "converted"],
+          "description": "The only downloaded-envelope property the external conversion consumer may change."
+        },
+        "reason": { "enum": ["new", "updated"] }
+      }
+    },
+    "ticket": { "$ref": "#/$defs/normalizedTicket" }
+  },
+  "$defs": {
+    "nonemptyString": {
+      "type": "string",
+      "pattern": "\\S",
+      "description": "A string containing at least one non-whitespace character."
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\\.[0-9]+)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$",
+      "description": "An ISO 8601 datetime with uppercase T and an explicit Z or numeric offset. Leap seconds are not accepted."
+    },
+    "jsonValue": {
+      "description": "Portable JSON metadata: null, boolean, finite number, string, array, or object.",
+      "anyOf": [
+        { "type": "null" },
+        { "type": "boolean" },
+        { "type": "number" },
+        { "type": "string" },
+        { "type": "array", "items": { "$ref": "#/$defs/jsonValue" } },
+        { "type": "object", "additionalProperties": { "$ref": "#/$defs/jsonValue" } }
+      ]
+    },
+    "vendorMetadata": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/jsonValue" },
+      "description": "Provider metadata represented as JSON. Downloads retain only the sanitizer's allowlisted navigation/classification metadata and a downloadSanitization marker; this schema is not a sensitive-data detector."
+    },
+    "sourceIdentity": {
+      "type": "object",
+      "required": ["connector", "instance", "immutableId"],
+      "properties": {
+        "connector": { "$ref": "#/$defs/nonemptyString" },
+        "instance": { "$ref": "#/$defs/nonemptyString" },
+        "immutableId": { "$ref": "#/$defs/nonemptyString" }
+      },
+      "description": "Provider-neutral source identity. Connector is an open string, not a list of implemented integrations; display keys are not immutable IDs."
+    },
+    "diagnostic": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "$ref": "#/$defs/nonemptyString" },
+        "message": { "$ref": "#/$defs/nonemptyString" },
+        "retryable": { "type": "boolean" }
+      }
+    },
+    "diagnostics": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/diagnostic" }
+    },
+    "field": {
+      "type": "object",
+      "description": "A field is available, partial with nonempty diagnostics, or absent with one diagnostic. The concrete field schema supplies the value type. Unknown properties are allowed except for the state-specific exclusions below, matching runtime validation.",
+      "required": ["state"],
+      "oneOf": [
+        {
+          "required": ["value"],
+          "properties": { "state": { "const": "available" }, "value": {}, "diagnostic": false }
+        },
+        {
+          "required": ["value", "diagnostics"],
+          "properties": {
+            "state": { "const": "partial" },
+            "value": {},
+            "diagnostics": { "$ref": "#/$defs/diagnostics" }
+          }
+        },
+        {
+          "required": ["diagnostic"],
+          "properties": {
+            "state": { "enum": ["missing", "unconfigured", "inaccessible", "unsupported"] },
+            "diagnostic": { "$ref": "#/$defs/diagnostic" },
+            "value": false
+          }
+        }
+      ]
+    },
+    "stringField": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/field" }],
+      "properties": { "value": { "type": "string" } }
+    },
+    "nonemptyStringField": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/field" }],
+      "properties": { "value": { "$ref": "#/$defs/nonemptyString" } }
+    },
+    "timestampField": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/field" }],
+      "properties": { "value": { "$ref": "#/$defs/timestamp" } }
+    },
+    "textContent": {
+      "type": "object",
+      "required": ["format", "text"],
+      "properties": {
+        "format": { "enum": ["plain", "markdown"] },
+        "text": { "type": "string" }
+      }
+    },
+    "textField": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/field" }],
+      "properties": { "value": { "$ref": "#/$defs/textContent" } }
+    },
+    "sourceStatus": {
+      "type": "object",
+      "required": ["id", "label"],
+      "properties": {
+        "id": { "$ref": "#/$defs/nonemptyString" },
+        "label": { "type": "string" },
+        "category": { "enum": ["planned", "active", "done", "cancelled", "unknown"] }
+      },
+      "description": "Status reported by the source, not a review, verification, or truth assessment."
+    },
+    "statusField": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/field" }],
+      "properties": { "value": { "$ref": "#/$defs/sourceStatus" } }
+    },
+    "authorField": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/field" }],
+      "properties": {
+        "value": {
+          "type": "object",
+          "required": ["id", "displayName"],
+          "properties": {
+            "id": { "$ref": "#/$defs/nonemptyString" },
+            "displayName": { "type": "string" }
+          }
+        }
+      },
+      "description": "Normalized author field. The download sanitizer replaces authors with a missing field and a download-redacted diagnostic."
+    },
+    "sizeBytesField": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/field" }],
+      "properties": { "value": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 } }
+    },
+    "collection": {
+      "type": "object",
+      "description": "An empty items array means known-empty only when state is complete. The concrete collection schema supplies the item type. Unknown properties follow the runtime's state-specific allowances.",
+      "required": ["state"],
+      "oneOf": [
+        {
+          "required": ["items"],
+          "properties": { "state": { "const": "complete" }, "items": { "type": "array" }, "diagnostics": false }
+        },
+        {
+          "required": ["items", "diagnostics"],
+          "properties": {
+            "state": { "const": "partial" },
+            "items": { "type": "array" },
+            "diagnostics": { "$ref": "#/$defs/diagnostics" }
+          }
+        },
+        {
+          "required": ["diagnostic"],
+          "properties": {
+            "state": { "enum": ["unsupported", "inaccessible", "unavailable", "not-requested"] },
+            "diagnostic": { "$ref": "#/$defs/diagnostic" },
+            "items": false
+          }
+        }
+      ]
+    },
+    "sourceUrl": {
+      "type": "object",
+      "required": ["url"],
+      "properties": {
+        "url": {
+          "$ref": "#/$defs/nonemptyString",
+          "description": "The runtime requires a parseable HTTP(S) URL without username or password. WHATWG URL parsing and sanitization are runtime checks, not RFC URI format assertions in this schema."
+        },
+        "label": { "type": "string" }
+      }
+    },
+    "sourceUrls": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/sourceUrl" }
+    },
+    "contentHash": {
+      "type": "object",
+      "required": ["algorithm", "normalization", "value"],
+      "properties": {
+        "algorithm": { "const": "sha256" },
+        "normalization": { "const": "canonical-json-v1" },
+        "value": { "$ref": "#/$defs/sha256" }
+      },
+      "description": "Hash of canonical JSON evidence content. The schema checks the hash representation, not its correspondence to the content."
+    },
+    "ticketSubject": {
+      "type": "object",
+      "required": ["kind", "identity"],
+      "properties": {
+        "kind": { "const": "ticket" },
+        "identity": { "$ref": "#/$defs/sourceIdentity" }
+      }
+    },
+    "componentSubject": {
+      "type": "object",
+      "required": ["kind", "identity", "immutableId"],
+      "properties": {
+        "kind": { "enum": ["comment", "attachment"] },
+        "identity": { "$ref": "#/$defs/sourceIdentity" },
+        "immutableId": { "$ref": "#/$defs/nonemptyString" }
+      },
+      "description": "A component ID scoped to the ticket identified by identity. Attachments currently contain metadata/links only and do not have their own evidence property."
+    },
+    "evidence": {
+      "type": "object",
+      "required": ["subject", "sourceVersion", "contentHash", "observedAt", "sourceUrls"],
+      "properties": {
+        "subject": { "oneOf": [{ "$ref": "#/$defs/ticketSubject" }, { "$ref": "#/$defs/componentSubject" }] },
+        "sourceVersion": { "$ref": "#/$defs/nonemptyStringField" },
+        "contentHash": { "$ref": "#/$defs/contentHash" },
+        "observedAt": { "$ref": "#/$defs/timestamp" },
+        "sourceUrls": { "$ref": "#/$defs/sourceUrls" }
+      }
+    },
+    "ticketEvidence": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/evidence" }],
+      "properties": { "subject": { "$ref": "#/$defs/ticketSubject" } },
+      "description": "The runtime also requires subject.identity to equal the enclosing ticket's identity."
+    },
+    "commentEvidence": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/evidence" }],
+      "properties": {
+        "subject": {
+          "type": "object",
+          "allOf": [{ "$ref": "#/$defs/componentSubject" }],
+          "properties": { "kind": { "const": "comment" } }
+        }
+      },
+      "description": "The runtime also matches subject.identity to the ticket and subject.immutableId to the enclosing comment."
+    },
+    "sourceComment": {
+      "type": "object",
+      "required": ["immutableId", "ticket", "body", "author", "createdAt", "updatedAt", "sourceUrls", "vendorMetadata", "evidence"],
+      "properties": {
+        "immutableId": { "$ref": "#/$defs/nonemptyString" },
+        "ticket": { "$ref": "#/$defs/sourceIdentity" },
+        "body": { "$ref": "#/$defs/textField" },
+        "author": { "$ref": "#/$defs/authorField" },
+        "createdAt": { "$ref": "#/$defs/timestampField" },
+        "updatedAt": { "$ref": "#/$defs/timestampField" },
+        "sourceUrls": { "$ref": "#/$defs/sourceUrls" },
+        "vendorMetadata": { "$ref": "#/$defs/vendorMetadata" },
+        "evidence": { "$ref": "#/$defs/commentEvidence" }
+      },
+      "description": "The runtime also checks that ticket equals the enclosing ticket identity and that comment immutable IDs are unique within the collection."
+    },
+    "unresolvedRelationshipTarget": {
+      "type": "object",
+      "required": ["state", "connector", "instance", "diagnostic"],
+      "properties": {
+        "state": { "const": "unresolved" },
+        "connector": { "$ref": "#/$defs/nonemptyString" },
+        "instance": { "$ref": "#/$defs/nonemptyString" },
+        "displayKey": { "$ref": "#/$defs/nonemptyString" },
+        "diagnostic": { "$ref": "#/$defs/diagnostic" },
+        "immutableId": false
+      },
+      "description": "A source reference without an immutable ID must not be promoted to an identity."
+    },
+    "relationshipTarget": {
+      "oneOf": [
+        {
+          "type": "object",
+          "allOf": [{ "$ref": "#/$defs/sourceIdentity" }],
+          "properties": { "state": false }
+        },
+        { "$ref": "#/$defs/unresolvedRelationshipTarget" }
+      ]
+    },
+    "relationship": {
+      "type": "object",
+      "required": ["source", "target", "kind", "sourceType", "direction", "sourceUrls", "vendorMetadata"],
+      "properties": {
+        "source": { "$ref": "#/$defs/sourceIdentity" },
+        "target": { "$ref": "#/$defs/relationshipTarget" },
+        "kind": {
+          "$ref": "#/$defs/nonemptyString",
+          "description": "Open vocabulary preserving unfamiliar source relationship types."
+        },
+        "sourceType": { "$ref": "#/$defs/nonemptyString" },
+        "direction": { "enum": ["outbound", "inbound", "undirected"] },
+        "label": { "type": "string" },
+        "immutableId": { "$ref": "#/$defs/nonemptyString" },
+        "sourceUrls": { "$ref": "#/$defs/sourceUrls" },
+        "vendorMetadata": { "$ref": "#/$defs/vendorMetadata" }
+      },
+      "description": "The runtime also requires source to equal the enclosing ticket's identity."
+    },
+    "attachment": {
+      "type": "object",
+      "required": ["immutableId", "filename", "mediaType", "sizeBytes", "sourceUrls", "vendorMetadata"],
+      "properties": {
+        "immutableId": { "$ref": "#/$defs/nonemptyString" },
+        "filename": { "$ref": "#/$defs/stringField" },
+        "mediaType": { "$ref": "#/$defs/stringField" },
+        "sizeBytes": { "$ref": "#/$defs/sizeBytesField" },
+        "sourceUrls": { "$ref": "#/$defs/sourceUrls" },
+        "vendorMetadata": { "$ref": "#/$defs/vendorMetadata" }
+      },
+      "description": "Attachment metadata and links only, not downloaded bytes. The runtime also checks unique immutable IDs within the collection."
+    },
+    "comments": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/collection" }],
+      "properties": { "items": { "type": "array", "items": { "$ref": "#/$defs/sourceComment" } } }
+    },
+    "relationships": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/collection" }],
+      "properties": { "items": { "type": "array", "items": { "$ref": "#/$defs/relationship" } } }
+    },
+    "attachments": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/collection" }],
+      "properties": { "items": { "type": "array", "items": { "$ref": "#/$defs/attachment" } } }
+    },
+    "normalizedTicket": {
+      "type": "object",
+      "required": ["identity", "displayKey", "title", "description", "acceptanceCriteria", "status", "createdAt", "updatedAt", "sourceUrls", "comments", "relationships", "attachments", "vendorMetadata", "evidence"],
+      "properties": {
+        "identity": { "$ref": "#/$defs/sourceIdentity" },
+        "displayKey": { "$ref": "#/$defs/stringField" },
+        "title": { "$ref": "#/$defs/stringField" },
+        "description": { "$ref": "#/$defs/textField" },
+        "acceptanceCriteria": { "$ref": "#/$defs/textField" },
+        "status": { "$ref": "#/$defs/statusField" },
+        "createdAt": { "$ref": "#/$defs/timestampField" },
+        "updatedAt": { "$ref": "#/$defs/timestampField" },
+        "sourceUrls": { "$ref": "#/$defs/sourceUrls" },
+        "comments": { "$ref": "#/$defs/comments" },
+        "relationships": { "$ref": "#/$defs/relationships" },
+        "attachments": { "$ref": "#/$defs/attachments" },
+        "vendorMetadata": { "$ref": "#/$defs/vendorMetadata" },
+        "evidence": { "$ref": "#/$defs/ticketEvidence" }
+      }
+    }
+  }
+}
