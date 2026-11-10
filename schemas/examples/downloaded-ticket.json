@@ -1,0 +1,211 @@
+{
+  "schemaVersion": 2,
+  "id": "0c25240776262bf54d334e6bd9662cac97ffdad6c5ec332c93fc6b9311258020",
+  "revision": "552853d1e69cd5e60c9f6b7d125b4a5a973cec65ec5ec224bb95eb2af31f1303",
+  "downloadedAt": "2026-11-09T12:00:00.000Z",
+  "conversion": {
+    "status": "awaiting-conversion",
+    "reason": "new"
+  },
+  "ticket": {
+    "identity": {
+      "connector": "jira-cloud",
+      "instance": "sample-cloud",
+      "immutableId": "10001"
+    },
+    "displayKey": {
+      "state": "available",
+      "value": "DEMO-10001"
+    },
+    "title": {
+      "state": "available",
+      "value": "Requirement 10001"
+    },
+    "description": {
+      "state": "available",
+      "value": {
+        "format": "plain",
+        "text": "Keep the imported requirement."
+      }
+    },
+    "acceptanceCriteria": {
+      "state": "available",
+      "value": {
+        "format": "plain",
+        "text": "All source links survive."
+      }
+    },
+    "status": {
+      "state": "available",
+      "value": {
+        "id": "1",
+        "label": "Done",
+        "category": "unknown"
+      }
+    },
+    "createdAt": {
+      "state": "available",
+      "value": "2026-10-01T08:00:00Z"
+    },
+    "updatedAt": {
+      "state": "available",
+      "value": "2026-10-08T09:00:00Z"
+    },
+    "sourceUrls": [
+      {
+        "url": "https://example.atlassian.net/rest/api/3/issue/10001",
+        "label": "Jira issue source"
+      }
+    ],
+    "comments": {
+      "state": "partial",
+      "items": [
+        {
+          "immutableId": "900",
+          "ticket": {
+            "connector": "jira-cloud",
+            "instance": "sample-cloud",
+            "immutableId": "10001"
+          },
+          "body": {
+            "state": "available",
+            "value": {
+              "format": "plain",
+              "text": "Preserve this original comment."
+            }
+          },
+          "author": {
+            "state": "missing",
+            "diagnostic": {
+              "code": "download-redacted",
+              "message": "Known sensitive fields or credential patterns were removed before download."
+            }
+          },
+          "createdAt": {
+            "state": "available",
+            "value": "2026-10-08T10:00:00Z"
+          },
+          "updatedAt": {
+            "state": "available",
+            "value": "2026-10-08T10:00:00Z"
+          },
+          "sourceUrls": [
+            {
+              "url": "https://example.atlassian.net/rest/api/3/issue/10001/comment/900",
+              "label": "Jira comment source"
+            }
+          ],
+          "vendorMetadata": {
+            "downloadSanitization": "known-patterns-v1"
+          },
+          "evidence": {
+            "subject": {
+              "kind": "comment",
+              "identity": {
+                "connector": "jira-cloud",
+                "instance": "sample-cloud",
+                "immutableId": "10001"
+              },
+              "immutableId": "900"
+            },
+            "sourceVersion": {
+              "state": "available",
+              "value": "2026-10-08T10:00:00Z"
+            },
+            "contentHash": {
+              "algorithm": "sha256",
+              "normalization": "canonical-json-v1",
+              "value": "60cdac086fec08504cb410abc960eca2e574e226411145244d35f83577f37b11"
+            },
+            "observedAt": "2026-10-09T14:00:00Z",
+            "sourceUrls": [
+              {
+                "url": "https://example.atlassian.net/rest/api/3/issue/10001/comment/900",
+                "label": "Jira comment source"
+              }
+            ]
+          }
+        }
+      ],
+      "diagnostics": [
+        {
+          "code": "download-redacted",
+          "message": "Known sensitive fields or credential patterns were removed before download."
+        }
+      ]
+    },
+    "relationships": {
+      "state": "partial",
+      "items": [
+        {
+          "source": {
+            "connector": "jira-cloud",
+            "instance": "sample-cloud",
+            "immutableId": "10001"
+          },
+          "target": {
+            "connector": "jira-cloud",
+            "instance": "sample-cloud",
+            "immutableId": "10002"
+          },
+          "kind": "issue-link",
+          "sourceType": "Blocks",
+          "label": "blocks",
+          "direction": "outbound",
+          "sourceUrls": [
+            {
+              "url": "https://example.atlassian.net/rest/api/3/issue/10001"
+            }
+          ],
+          "vendorMetadata": {
+            "downloadSanitization": "known-patterns-v1"
+          }
+        }
+      ],
+      "diagnostics": [
+        {
+          "code": "download-redacted",
+          "message": "Known sensitive fields or credential patterns were removed before download."
+        }
+      ]
+    },
+    "attachments": {
+      "state": "complete",
+      "items": []
+    },
+    "vendorMetadata": {
+      "downloadSanitization": "known-patterns-v1",
+      "project": {
+        "id": "100",
+        "key": "P100",
+        "name": "Project 100"
+      }
+    },
+    "evidence": {
+      "subject": {
+        "kind": "ticket",
+        "identity": {
+          "connector": "jira-cloud",
+          "instance": "sample-cloud",
+          "immutableId": "10001"
+        }
+      },
+      "sourceVersion": {
+        "state": "available",
+        "value": "2026-10-08T09:00:00Z"
+      },
+      "contentHash": {
+        "algorithm": "sha256",
+        "normalization": "canonical-json-v1",
+        "value": "c120816c38a4da1517e7ea144b2e47e4ae20f9385a28ee63198020b3f8c8b8c5"
+      },
+      "observedAt": "2026-10-09T14:00:00Z",
+      "sourceUrls": [
+        {
+          "url": "https://example.atlassian.net/rest/api/3/issue/10001",
+          "label": "Jira issue source"
+        }
+      ]
+    }
+  }
+}

@@ -28,6 +28,8 @@ installed CLI. The package is private and unpublished.
 
 - `src/cli/main.ts`: the three commands, output and process signals.
 - `src/download/`: config, durable downloads, timestamps, conversion status and sanitization.
+- `schemas/`: bundled configuration/download contracts and synthetic examples.
+- `src/schema/validation.ts`: offline runtime schema enforcement.
 - `src/connectors/jira/`: authentication, reads and incremental discovery.
 - `tests/cli-download.test.ts`, `tests/download-*.test.ts`: download regressions.
 

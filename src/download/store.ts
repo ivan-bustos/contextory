@@ -10,6 +10,7 @@ import type { Discovery } from '../state/schema.js';
 import { durableReplace, exists, readPrivateFile, removeAbandonedLock, RunLock, safeDirectory, syncDirectory } from '../state/files.js';
 import { downloadBinding } from './config.js';
 import type { DownloadConfig } from './config.js';
+import { assertDownloadSchema } from '../schema/validation.js';
 
 export interface DownloadEnvelope {
   schemaVersion: 2;
@@ -78,6 +79,7 @@ export function hasDownloadState(root: string): boolean {
 export function readEnvelope(path: string): DownloadEnvelope {
   try {
     const item = object(JSON.parse(readPrivateFile(path)), ['schemaVersion', 'id', 'revision', 'downloadedAt', 'conversion', 'ticket']);
+    assertDownloadSchema(item);
     const conversion = object(item.conversion, ['status', 'reason']);
     if (item.schemaVersion !== 2 || !hash(item.id) || !hash(item.revision) || !utc(item.downloadedAt)
       || !['awaiting-conversion', 'converted'].includes(String(conversion.status)) || !['new', 'updated'].includes(String(conversion.reason))) return fail();
@@ -162,6 +164,8 @@ export function recoverDownloadWrite(root: string, config: DownloadConfig, state
 /** Journal, durable replace, then checkpoint. Never overwrite an untracked or edited file. Must hold the state lock. */
 export function persistDownloadedEnvelope(root: string, config: DownloadConfig, state: DownloadState, envelope: DownloadEnvelope,
   readStartedAt: string, sourceUpdatedAt?: string): void {
+  // Reject the exact envelope before creating a journal or touching an existing file.
+  assertDownloadSchema(envelope);
   if (state.write || !state.scan?.pending.some(item => ticketId(item.identity) === envelope.id)) return fail();
   const prior = state.tickets[envelope.id]; const path = ticketPath(root, config, envelope.id);
   const verifyPrior = (): void => {

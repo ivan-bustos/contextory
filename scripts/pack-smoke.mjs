@@ -30,8 +30,11 @@ try {
   const data = JSON.parse(run(['pack', '--ignore-scripts', '--json', '--pack-destination', temporary]));
   const files = data[0].files.map(item => item.path);
   if (!files.includes('dist/cli/main.js')) throw new Error('Packed CLI missing');
+  for (const path of ['schemas/contextory.config.schema.json', 'schemas/contextory.download.schema.json', 'schemas/examples/contextory.config.json', 'schemas/examples/downloaded-ticket.json']) {
+    if (!files.includes(path)) throw new Error(`Packed JSON schema/example missing: ${path}`);
+  }
   for (const path of files) {
-    if (!/^(?:dist\/[\w./-]+\.(?:js|d\.ts)|docs\/[\w./-]+\.md|README\.md|package\.json)$/.test(path)) throw new Error(`Unexpected package file: ${path}`);
+    if (!/^(?:dist\/[\w./-]+\.(?:js|d\.ts)|docs\/[\w./-]+\.md|schemas\/[\w./-]+\.json|README\.md|package\.json)$/.test(path)) throw new Error(`Unexpected package file: ${path}`);
     if (/(?:^|\/)(?:\.env|\.contextory|fixtures|tests|skills|node_modules)(?:\/|$)/.test(path)) throw new Error(`Private/dev or removed skill file packaged: ${path}`);
   }
   if (files.some(path => /oauth-(?:grant|session)|dist\/download\/conversion\./.test(path))) throw new Error('Removed runtime is packaged');
@@ -49,6 +52,11 @@ try {
   const beforeValidation = JSON.stringify(tree(workspace));
   JSON.parse(run([...common, 'validate-config', '--json'], workspace, 0, offlineEnv));
   if (JSON.stringify(tree(workspace)) !== beforeValidation) throw new Error('Packed validate-config wrote files');
+  writeFileSync(join(workspace, 'contextory.config.json'), JSON.stringify({ ...fixtureConfig, limits: { maxTickets: 0 } }));
+  const beforeInvalid = JSON.stringify(tree(workspace));
+  run([...common, 'validate-config', '--json'], workspace, 2, offlineEnv);
+  if (JSON.stringify(tree(workspace)) !== beforeInvalid) throw new Error('Packed schema validation changed invalid configuration');
+  writeFileSync(join(workspace, 'contextory.config.json'), JSON.stringify(fixtureConfig));
   run([...common, 'resume', '--json'], workspace, 2, offlineEnv);
   if (JSON.stringify(tree(workspace)) !== beforeValidation) throw new Error('Packed resume initialized absent work');
   const first = JSON.parse(run([...common, 'start', '--json'], workspace, 3, offlineEnv));
