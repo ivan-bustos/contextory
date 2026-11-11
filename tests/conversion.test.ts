@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import type { SyncSource } from '../src/sync/source.js';
 import { fixture, ticket } from './normalized-fixture.js';
@@ -135,10 +136,10 @@ test('offline helper requires both counts, uses no network and rejects extra fla
   try {
     writeFileSync(join(root, 'contextory.config.json'), JSON.stringify(config));
     const helper = join(process.cwd(), 'skills/contextory/scripts/run.mjs');
-    const preloader = join(root, 'no-network.mjs'); writeFileSync(preloader, `globalThis.fetch = () => { throw new Error('Network forbidden'); };\n`);
-    const run = (args: string[]) => spawnSync(process.execPath, ['--import', preloader, helper, '--runtime', process.cwd(), ...args], { cwd: root, encoding: 'utf8' });
+    const preloader = join(root, 'no network #guard.mjs'); writeFileSync(preloader, `globalThis.fetch = () => { throw new Error('Network forbidden'); };\n`);
+    const run = (args: string[]) => spawnSync(process.execPath, ['--import', pathToFileURL(preloader).href, helper, '--runtime', process.cwd(), ...args], { cwd: root, encoding: 'utf8' });
     for (const args of [[], ['--items-per-iteration', '1'], ['--items-per-iteration', '1', '--iterations', '1', '--private-marker', 'secret']]) {
-      const result = run(args); assert.equal(result.status, 2); assert.doesNotMatch(result.stderr, /private-marker|secret/);
+      const result = run(args); assert.equal(result.status, 2, result.stderr); assert.doesNotMatch(result.stderr, /private-marker|secret/);
     }
     const result = run(['--items-per-iteration', '1', '--iterations', '1']);
     assert.equal(result.status, 3, result.stderr); assert.equal(JSON.parse(result.stdout).converted, 1);
