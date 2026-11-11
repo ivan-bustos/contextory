@@ -34,8 +34,11 @@ try {
     if (!files.includes(path)) throw new Error(`Packed JSON schema/example missing: ${path}`);
   }
   for (const path of files) {
-    if (!/^(?:dist\/[\w./-]+\.(?:js|d\.ts)|docs\/[\w./-]+\.md|schemas\/[\w./-]+\.json|README\.md|package\.json)$/.test(path)) throw new Error(`Unexpected package file: ${path}`);
-    if (/(?:^|\/)(?:\.env|\.contextory|fixtures|tests|skills|node_modules)(?:\/|$)/.test(path)) throw new Error(`Private/dev or removed skill file packaged: ${path}`);
+    if (!/^(?:dist\/[\w./-]+\.(?:js|d\.ts)|docs\/[\w./-]+\.md|schemas\/[\w./-]+\.json|skills\/contextory\/[\w./-]+\.(?:md|mjs)|README\.md|package\.json)$/.test(path)) throw new Error(`Unexpected package file: ${path}`);
+    if (/(?:^|\/)(?:\.env|\.contextory|fixtures|tests|node_modules)(?:\/|$)/.test(path)) throw new Error(`Private/dev file packaged: ${path}`);
+  }
+  for (const path of ['skills/contextory/SKILL.md', 'skills/contextory/scripts/run.mjs', 'skills/contextory/references/okf.md', 'dist/conversion/main.js']) {
+    if (!files.includes(path)) throw new Error(`Offline skill missing: ${path}`);
   }
   if (files.some(path => /oauth-(?:grant|session)|dist\/download\/conversion\./.test(path))) throw new Error('Removed runtime is packaged');
   const archive = resolve(temporary, data[0].filename);
@@ -75,6 +78,19 @@ try {
   if (JSON.stringify(tree(join(workspace, fixtureConfig.downloadDirectory))) !== downloads) throw new Error('Repeated start rewrote unchanged JSON');
   for (const command of ['init', 'sync', 'status', 'pause', 'inbox', 'retrieve', 'evidence', 'config']) run([...common, command], workspace, 2, offlineEnv);
   for (const flag of ['--config', '--provider', '--max-tickets', '--recover-locks']) run([...common, 'start', flag, 'private-marker'], workspace, 2, offlineEnv);
+
+  // Exercise the distributed skill, not just an in-checkout module import.
+  const installed = join(temporary, 'skill-runtime'); mkdirSync(installed);
+  run(['install', '--prefix', installed, '--ignore-scripts', '--offline', '--no-audit', '--no-fund', archive], temporary);
+  const runtime = join(installed, 'node_modules', 'contextory');
+  const copiedSkill = join(temporary, 'copied-skill'); mkdirSync(copiedSkill);
+  const wrapper = join(copiedSkill, 'run.mjs'); writeFileSync(wrapper, readFileSync(join(runtime, 'skills/contextory/scripts/run.mjs')));
+  const converted = spawnSync(process.execPath, [wrapper, '--runtime', runtime, '--items-per-iteration', '2', '--iterations', '1'], { cwd: workspace, encoding: 'utf8', env: offlineEnv });
+  if (converted.status !== 3 || JSON.parse(converted.stdout).converted !== 2) throw new Error(`Packed offline skill failed: ${converted.stderr}`);
+  if (!existsSync(join(workspace, 'contextory-okf/generated/contextory-pack.json'))) throw new Error('Packed skill did not produce a portable OKF pack');
+  const afterConversion = JSON.parse(run([...common, 'resume', '--json'], workspace, 0, offlineEnv));
+  if (afterConversion.pending !== 1) throw new Error('Packed CLI did not retain converted status after skill cleanup');
+  if (readdirSync(join(workspace, fixtureConfig.downloadDirectory)).length !== 1) throw new Error('Packed skill did not remove only converted queue JSON');
 
   const jira = join(temporary, 'jira-workspace'); mkdirSync(jira);
   const jiraConfig = { schemaVersion: 2, provider: { name: 'jira-cloud', instance: 'packed-cloud', siteUrl: 'https://packed-fixture.atlassian.net', scope: { kind: 'project', value: 'DEMO' } }, downloadDirectory: 'tickets', limits: { pageSize: 1, maxTickets: 1 } };

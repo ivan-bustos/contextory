@@ -80,9 +80,11 @@ The example shows the envelope shape; real files contain the complete retained
 ticket. New downloads use reason `new`. If Jira reports an update after the saved
 download date, or retained content changes, Contextory downloads it again and sets
 `conversion.status` to `awaiting-conversion` with reason `updated`. Unchanged files
-keep their date and conversion status. A separate converter may mark only
-`conversion.status` as `converted`; it must preserve the rest of the file and avoid
-writing while a download is running.
+keep their date and conversion status. The separate [`/contextory` skill](docs/conversion-skill.md)
+asks for items per iteration and iteration count, then creates connected OKF files
+offline. After durable validation it marks the exact revision `converted`, retains
+a private recovery copy and removes its queue JSON. CLI pending counts honor that
+status; later updates become pending again. Do not mark or delete files by hand.
 
 Tickets include title, description, status, dates, comments, relationships,
 attachment links and configured acceptance criteria. Attachment binaries and
@@ -97,4 +99,4 @@ paths, active locks and changed source/directory bindings fail safely. Do not de
 checkpoints or ticket files to clear an error. A verified abandoned same-host lock
 can be recovered automatically after a process crash.
 
-[JSON schemas and examples](docs/json-schemas.md) · [Development and checks](docs/development.md)
+[Conversion skill](docs/conversion-skill.md) · [JSON schemas and examples](docs/json-schemas.md) · [Development and checks](docs/development.md)

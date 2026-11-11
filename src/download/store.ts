@@ -92,8 +92,16 @@ export function readEnvelope(path: string): DownloadEnvelope {
 export function envelopeFingerprint(envelope: DownloadEnvelope): string {
   return digest(canonicalJson({ ...envelope, conversion: { reason: envelope.conversion.reason } }));
 }
+/** Exact retained conversion source, private and revision-addressed; never a queue item. */
+export function convertedSourcePath(root: string, id: string, fingerprint: string): string {
+  if (!hash(id) || !hash(fingerprint)) return fail();
+  return join(downloadDirectory(root), 'converted', `${id}-${fingerprint}.json`);
+}
 export function readTrackedEnvelope(root: string, config: DownloadConfig, id: string, record: DownloadRecord): DownloadEnvelope {
-  const envelope = readEnvelope(ticketPath(root, config, id));
+  const path = ticketPath(root, config, id);
+  const archived = !exists(path);
+  const envelope = readEnvelope(archived ? convertedSourcePath(root, id, record.fingerprint) : path);
+  if (archived && envelope.conversion.status !== 'converted') return fail();
   if (envelope.id !== id || envelope.revision !== record.revision || envelope.downloadedAt !== record.downloadedAt
     || envelopeFingerprint(envelope) !== record.fingerprint) return fail();
   return envelope;
@@ -157,7 +165,7 @@ export function recoverDownloadWrite(root: string, config: DownloadConfig, state
     }
     if (!prior) return fail();
     readTrackedEnvelope(root, config, id, prior);
-  } else if (prior) return fail();
+  } else if (prior) readTrackedEnvelope(root, config, id, prior);
   delete state.write; writeDownloadState(root, state);
   return false;
 }

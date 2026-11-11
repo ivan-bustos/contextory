@@ -38,6 +38,8 @@ export interface OutputWriterOptions {
   readonly root: string;
   readonly config: ContextoryConfig;
   readonly lease: OutputLease;
+  /** Separate offline skill journals from the legacy sync exporter. */
+  readonly namespace?: 'conversion-v1';
   /** Test-only failure boundary. Exceptions deliberately leave recovery data in place. */
   readonly fault?: (point: OutputFaultPoint, path?: string) => void;
 }
@@ -261,7 +263,7 @@ export class RecoverableOutputWriter {
   private readonly fault: ((point: OutputFaultPoint, path?: string) => void) | undefined;
   constructor(options: OutputWriterOptions) {
     this.root = resolve(options.root); this.config = validateConfig(options.config); this.lease = options.lease; this.fault = options.fault;
-    this.output = join(this.root, this.config.output.generated); this.runtime = join(this.root, '.contextory/state/output');
+    this.output = join(this.root, this.config.output.generated); this.runtime = join(this.root, `.contextory/${options.namespace ?? 'state'}/output`);
     this.guard();
   }
   private guard(): void {

@@ -57,9 +57,12 @@ available, partial and unavailable data; collections distinguish known-empty res
 from incomplete retrieval. Read each `state` before using `value` or `items`.
 
 The envelope also records `downloadedAt`, a content `revision`, and conversion status
-and reason. A converter may change only `conversion.status` to `converted`, without
-writing while Contextory is running. Sanitized fields can be marked partial; this
-format is not a raw Jira backup.
+and reason. The [`/contextory` skill](conversion-skill.md) changes only
+`conversion.status` to `converted` in its private retained copy after validating
+durable OKF output, then safely removes that exact queue JSON. The downloader honors
+the retained converted status and requeues updated source revisions. Conversion and
+download writes are locked against overlap. Do not edit statuses by hand. Sanitized
+fields can be marked partial; this format is not a raw Jira backup.
 
 The configuration currently supports Jira Cloud and the synthetic
 `storyboard-fixture` provider only. A generic downloaded identity does not imply
