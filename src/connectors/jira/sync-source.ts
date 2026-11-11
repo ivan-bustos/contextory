@@ -3,7 +3,7 @@ import { safeTicketKey, withTicketContext } from '../../core/ticket-diagnostic.j
 import type { Diagnostic, NormalizedTicket, SourceIdentity } from '../../core/model.js';
 import { collectPages } from '../contract.js';
 import type { SyncSource } from '../../sync/source.js';
-import { SyncSourceError } from '../../sync/source.js';
+import { sourceFailure, SyncSourceError } from '../../sync/source.js';
 import { JiraConnector } from './connector.js';
 import { DEFAULT_JIRA_FULL_READ_INTERVAL_MS } from './incremental.js';
 
@@ -28,18 +28,14 @@ interface Cursor {
 }
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const encode = (value: unknown): string => Buffer.from(JSON.stringify(value)).toString('base64url');
-const invalid = (): never => { throw new SyncSourceError('retrieval-failed', false); };
+const invalid = (): never => { throw new SyncSourceError('retrieval-failed', false, 'jira-cursor'); };
 function decode(value: string, max: number): Record<string, unknown> {
   if (!/^[A-Za-z0-9_-]+$/.test(value) || value.length > max) return invalid();
   let result: unknown;
   try { result = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')); } catch { return invalid(); }
   return object(result) ? result : invalid();
 }
-function retrieval(diagnostic: Diagnostic): never {
-  throw new SyncSourceError(diagnostic.code === 'jira-rate-limit' ? 'rate-limited'
-    : ['jira-permission', 'jira-authentication', 'jira-not-found-or-inaccessible'].includes(diagnostic.code) ? 'access-denied'
-      : 'retrieval-failed', diagnostic.retryable ?? true);
-}
+function retrieval(diagnostic: Diagnostic): never { throw sourceFailure(diagnostic); }
 
 /** Durable scheduler bridge. All checkpoint interpretation stays in this adapter. */
 export class JiraSyncSource implements SyncSource {
@@ -84,7 +80,8 @@ export class JiraSyncSource implements SyncSource {
     const nextCheckpoint = result.checkpoint === null ? undefined : encode({ version: 1, binding: this.connector.checkpointBinding,
       since: result.checkpoint.value, lastFullReadAt: mode === 'full' ? result.checkpoint.value : checkpoint!.lastFullReadAt } satisfies Checkpoint);
     return { items: result.items.map(change => ({ identity: change.identity, ...(safeTicketKey(change.sourceKey) === undefined ? {} : { sourceKey: safeTicketKey(change.sourceKey)! }), ...(change.sourceUpdatedAt === undefined ? {} : { sourceUpdatedAt: change.sourceUpdatedAt }) })), nextCursor, complete: result.coverage === 'complete', discoveryMode: mode,
-      ...(nextCheckpoint === undefined ? {} : { checkpoint: nextCheckpoint }) };
+      ...(nextCheckpoint === undefined ? {} : { checkpoint: nextCheckpoint }),
+      ...(result.coverage === 'partial' ? { failure: sourceFailure(result.diagnostics[0]) } : {}) };
   }
   async read(identity: SourceIdentity, request: Parameters<SyncSource['read']>[1]): Promise<NormalizedTicket> {
     request.onActivity?.({ phase: 'reading-ticket' });

@@ -50,13 +50,33 @@ contextory resume
 ```
 
 - `validate-config` checks the configuration and local paths without contacting Jira.
-- `start` sets up its own checkpoint on the first run, then downloads tickets.
-  Later runs check for updates. An unfinished scan is continued, never discarded.
-- `resume` continues interrupted or incomplete work. It does not start a new scan
+- `start` starts fresh discovery and keeps unfinished tickets for retry. After a
+  successful baseline, it queries Jira for changed issues in bulk, then reads those
+  tickets and their comments. Initial runs and periodic reconciliation read the full
+  scope. Unchanged JSON files are not rewritten or counted as failures.
+- `resume` continues the saved scan and retries unfinished tickets. It does not start a new scan
   after completion. Stop a running download with Ctrl-C.
 
 Add `--json` for a compact final result. Progress goes to stderr. Exit codes are
 `0` for complete/valid, `3` for paused/incomplete, and `2` for setup/safety errors.
+Add `--verbose` to see ticket stages, unchanged results and safe error details:
+
+```sh
+contextory start --verbose
+contextory resume --verbose --json
+```
+
+Failures show an issue key or hashed filename, stage and diagnostic code even
+without `--verbose`. Fix the reported cause, then retry with `resume`. No source
+bodies, credentials, URLs or raw errors are logged. `pending` counts files awaiting
+conversion; `retryPending` counts known tickets still needing download. Those are
+different queues. Keep downloaded files and `.contextory/` when retrying.
+
+Jira search is eventually consistent. Incremental queries overlap the last completed
+scan by five minutes; a full reconciliation is due after 24 hours, on the next run.
+This helps detect changes omitted by search or not reflected in an issue timestamp.
+Contextory does not poll while it is idle.
+
 The package is unpublished: from a built checkout, replace `contextory` with
 `node /absolute/path/to/contextory/dist/cli/main.js`.
 

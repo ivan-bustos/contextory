@@ -2,25 +2,26 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { ConfigError, DEFAULT_CONFIG_FILE } from '../config/index.js';
-import { StateError } from '../state/index.js';
 import { loadDownloadConfig } from '../download/config.js';
 import { createDownloadSource } from '../download/provider.js';
 import { readDownloadStatus, runDownload } from '../download/engine.js';
 import { hasDownloadState, readDownloadState } from '../download/store.js';
 import { outputDiagnostic } from './output-diagnostic.js';
+import { downloadDiagnostic } from '../download/diagnostics.js';
+import { createDownloadReporter } from './download-reporter.js';
 
 const version = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 const HELP = `Contextory ${version}
 
 Download Jira content as local JSON files.
 
-Usage: contextory validate-config [--json]
-       contextory start [--json]
-       contextory resume [--json]
+Usage: contextory validate-config [--json] [--verbose]
+       contextory start [--json] [--verbose]
+       contextory resume [--json] [--verbose]
 
   validate-config  Check project configuration locally without accessing Jira.
-  start            Download tickets; check for updates on later runs.
-  resume           Continue interrupted or incomplete work.
+  start            Check for updates; download new or changed content only.
+  resume           Continue interrupted work and retry unfinished tickets.
 
 Run from the project containing contextory.config.json. Set downloadDirectory
 there to choose where ticket JSON files are saved. First start sets up its own
@@ -35,6 +36,7 @@ or password manager. Credentials are not stored, and .env is not loaded automati
 
 Options:
   --json         Emit a compact JSON result; progress remains on stderr.
+  --verbose      Show ticket stages and safe diagnostics on stderr.
   -h, --help     Show help.
   -v, --version  Show version.
 
@@ -49,40 +51,61 @@ export interface CliDependencies {
 export async function run(args: string[], cwd = process.cwd(), dependencies: CliDependencies = {}): Promise<{ code: number; stdout: string; stderr: string }> {
   if (args.length === 0 || (args.length === 1 && ['--help', '-h'].includes(args[0]!))) return { code: 0, stdout: HELP, stderr: '' };
   if (args.length === 1 && ['--version', '-v'].includes(args[0]!)) return { code: 0, stdout: `${version}\n`, stderr: '' };
+  const messages: string[] = [];
+  let writerFailed = false;
+  const emit = (text: string): void => {
+    if (writerFailed) return;
+    if (!dependencies.writeProgress) { messages.push(text); return; }
+    try { dependencies.writeProgress(text); } catch { writerFailed = true; }
+  };
   try {
     const command = args[0];
-    if (!['validate-config', 'start', 'resume'].includes(command ?? '') || args.length > 2 || (args.length === 2 && args[1] !== '--json')) unsupported();
-    const json = args[1] === '--json';
+    const flags = args.slice(1);
+    if (!['validate-config', 'start', 'resume'].includes(command ?? '') || flags.some(flag => !['--json', '--verbose'].includes(flag)) || new Set(flags).size !== flags.length) unsupported();
+    const json = flags.includes('--json');
+    const verbose = flags.includes('--verbose');
     const output = (value: object): string => `${JSON.stringify(value, null, json ? undefined : 2)}\n`;
+    if (verbose) emit('Download: validating project configuration and local paths.\n');
     const { config, root } = loadDownloadConfig(DEFAULT_CONFIG_FILE, cwd);
-    if (command === 'validate-config') return { code: 0, stdout: json ? output({ valid: true }) : 'Configuration is valid. Credentials and Jira access were not checked.\n', stderr: '' };
+    if (command === 'validate-config') return { code: 0, stdout: json ? output({ valid: true }) : 'Configuration is valid. Credentials and Jira access were not checked.\n', stderr: messages.join('') };
 
     // Check local state before resolving credentials; never silently reset it.
     const initialized = hasDownloadState(root);
     if (!initialized && command === 'resume') throw new ConfigError('No download is available to resume. Run contextory start.');
     if (initialized) {
       const state = readDownloadState(root, config);
-      if (command === 'resume' && !state.scan) return { code: 0, stdout: output(readDownloadStatus(root, config)), stderr: '' };
+      if (command === 'resume' && !state.scan) {
+        if (verbose) emit('No unfinished scan. Run contextory start --verbose to check for changes.\n');
+        return { code: 0, stdout: output(readDownloadStatus(root, config)), stderr: messages.join('') };
+      }
     }
     const controller = new AbortController(); const stop = (): void => controller.abort();
+    const reporter = createDownloadReporter(emit, verbose);
     process.on('SIGINT', stop); process.on('SIGTERM', stop);
     try {
-      dependencies.writeProgress?.('Validating Jira access.\n');
+      if (verbose || dependencies.writeProgress) emit('Validating Jira access.\n');
+      if (verbose) emit(command === 'start'
+        ? 'Starting fresh discovery; unchanged files are preserved and unfinished tickets are retained.\n'
+        : 'Continuing the saved scan and retrying unfinished tickets.\n');
       let source: Awaited<ReturnType<typeof createDownloadSource>>;
       try { source = await createDownloadSource(config, dependencies, controller.signal); }
       catch (cause) {
-        if (controller.signal.aborted) return { code: 3, stdout: output({ status: 'paused', reason: 'interrupted' }), stderr: '' };
+        if (controller.signal.aborted) return { code: 3, stdout: output({ status: 'paused', reason: 'interrupted' }), stderr: messages.join('') };
         throw cause;
       }
-      if (controller.signal.aborted) return { code: 3, stdout: output({ status: 'paused', reason: 'interrupted' }), stderr: '' };
+      if (controller.signal.aborted) return { code: 3, stdout: output({ status: 'paused', reason: 'interrupted' }), stderr: messages.join('') };
       const result = await runDownload({ root, config, source, mode: command as 'start' | 'resume', signal: controller.signal,
-        onProgress: progress => dependencies.writeProgress?.(`Discovered ${progress.discovered}; downloaded ${progress.downloaded}; unchanged ${progress.unchanged}; awaiting conversion ${progress.pending}; failed ${progress.failed}.\n`) });
-      return { code: result.status === 'complete' ? 0 : 3, stdout: output(result), stderr: '' };
-    } finally { process.off('SIGINT', stop); process.off('SIGTERM', stop); }
+        onEvent: event => reporter.update(event),
+        onProgress: progress => { if (dependencies.writeProgress) emit(`Discovered ${progress.discovered}; downloaded ${progress.downloaded}; unchanged ${progress.unchanged}; awaiting conversion ${progress.pending}; tickets remaining ${progress.retryPending}; failed ${progress.failed}.\n`); } });
+      if (result.status !== 'complete') emit('Unfinished work is saved. Retry with contextory resume --verbose, or use contextory start --verbose for fresh discovery. Keep the downloaded files and checkpoints.\n');
+      return { code: result.status === 'complete' ? 0 : 3, stdout: output(result), stderr: messages.join('') };
+    } finally { reporter.close(); process.off('SIGINT', stop); process.off('SIGTERM', stop); }
   } catch (cause) {
-    const message = outputDiagnostic(cause) ?? (cause instanceof ConfigError || cause instanceof StateError
-      ? cause.message : 'Unable to complete the command safely. No source content or credential values were displayed.');
-    return { code: 2, stdout: '', stderr: `${message}\n` };
+    const diagnostic = downloadDiagnostic(cause);
+    const message = outputDiagnostic(cause) ?? (diagnostic.code !== 'download-failed'
+      ? `[${diagnostic.code}] ${diagnostic.message}`
+      : cause instanceof ConfigError ? cause.message : `[${diagnostic.code}] ${diagnostic.message}`);
+    return { code: 2, stdout: '', stderr: `${messages.join('')}${message}\n` };
   }
 }
 function isEntrypoint(): boolean {

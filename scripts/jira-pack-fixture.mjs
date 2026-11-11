@@ -28,6 +28,7 @@ globalThis.fetch = async (input, options = {}) => {
     return response({ issues: all.slice(offset, end).map(id => ({ id, fields: { updated: '2026-10-01T00:00:00Z' } })), isLast: end === all.length, ...(end < all.length ? { nextPageToken: String(end) } : {}) });
   }
   assert.equal(options.method, 'GET');
+  if (process.env.CTY_PACK_COMMENT_PERMISSION === '1' && path === '/rest/api/3/issue/2/comment') return new Response('private-comment-error-body', { status: 403 });
   if (process.env.CTY_PACK_UNSAFE_COMMENT === '1' && path === '/rest/api/3/issue/1/comment') return response({ startAt: 0, total: 1, comments: [{ id: '900', body: 'https://blocked-user:blocked-private-marker@blocked.invalid/path', created: '2026-10-01T00:00:00Z' }] });
   if (/^\/rest\/api\/3\/issue\/[12]\/comment$/.test(path)) return response({ startAt: 0, total: 1, comments: [{ id: '900', body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Synthetic comment evidence. ' }, { type: 'inlineCard', attrs: { url: 'https://example.invalid/comment' } }, { type: 'text', text: ' ' }, { type: 'text', text: 'https://example.invalid/formatted', marks: [{ type: 'strong' }] }] }] }, created: '2026-10-01T00:00:00Z' }] });
   const match = /^\/rest\/api\/3\/issue\/([12])$/.exec(path);
