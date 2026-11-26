@@ -1,3 +1,4 @@
+import { GitHubIssuesSource } from '../connectors/github/source.js';
 import { ConfigError, DEFAULT_JIRA_CREDENTIAL_REFERENCE, jiraCredentialReference } from '../config/index.js';
 import { createAuthenticatedJiraConnector } from '../connectors/jira/token-session.js';
 import { JiraApiTokenCredential } from '../connectors/jira/token-credential.js';
@@ -11,7 +12,15 @@ export async function createDownloadSource(config: DownloadConfig, dependencies:
   readonly environment?: Readonly<Record<string, string | undefined>>;
   readonly fetch?: typeof fetch;
 } = {}, signal?: AbortSignal): Promise<SyncSource> {
-  const adapter = downloadAdapterConfig(validateDownloadConfig(config));
+  const validated = validateDownloadConfig(config);
+  if (validated.provider.name === 'github') {
+    const variable = (validated.provider.credentialReference ?? 'env:CONTEXTORY_GITHUB').slice(4) + '_TOKEN';
+    const token = (dependencies.environment ?? process.env)[variable];
+    if (!token) throw new ConfigError('GitHub credentials are missing. Supply CONTEXTORY_GITHUB_TOKEN or NAME_TOKEN for env:NAME.');
+    return GitHubIssuesSource.connect({ instance: validated.provider.instance, repository: validated.provider.scope.value,
+      token, fetch: dependencies.fetch ?? globalThis.fetch }, signal);
+  }
+  const adapter = downloadAdapterConfig(validated);
   if (adapter.source.connector === 'storyboard-fixture') return new FixtureSyncSource(adapter);
   const reference = jiraCredentialReference(adapter.authentication);
   const environment = dependencies.environment ?? process.env;
