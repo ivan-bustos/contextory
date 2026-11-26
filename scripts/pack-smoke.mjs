@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -40,10 +40,13 @@ try {
     if (!files.includes(path)) throw new Error(`Packed JSON schema/example missing: ${path}`);
   }
   for (const path of files) {
-    if (!/^(?:dist\/[\w./-]+\.(?:js|d\.ts)|docs\/[\w./-]+\.md|schemas\/[\w./-]+\.json|README\.md|package\.json)$/.test(path)) throw new Error(`Unexpected package file: ${path}`);
-    if (/(?:^|\/)(?:\.env|\.contextory|fixtures|tests|skills|node_modules)(?:\/|$)/.test(path)) throw new Error(`Private/dev or removed skill file packaged: ${path}`);
+    if (!/^(?:dist\/[\w./-]+\.(?:js|d\.ts)|docs\/[\w./-]+\.md|schemas\/[\w./-]+\.json|skills\/contextory\/[\w./-]+\.(?:md|mjs)|README\.md|package\.json)$/.test(path)) throw new Error(`Unexpected package file: ${path}`);
+    if (/(?:^|\/)(?:\.env|\.contextory|fixtures|tests|node_modules)(?:\/|$)/.test(path)) throw new Error(`Private/dev file packaged: ${path}`);
   }
   if (files.some(path => /oauth-(?:grant|session)|dist\/download\/conversion\./.test(path))) throw new Error('Removed runtime is packaged');
+  for (const path of ['skills/contextory/SKILL.md', 'skills/contextory/scripts/run.mjs', 'skills/contextory/references/okf.md', 'dist/conversion/main.js']) {
+    if (!files.includes(path)) throw new Error(`Offline skill missing: ${path}`);
+  }
   const archive = resolve(temporary, data[0].filename);
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
   const common = ['exec', '--yes', '--ignore-scripts', '--package', archive, '--', 'contextory'];
@@ -78,6 +81,51 @@ try {
     if (result.status !== status || (diagnostic && !diagnostic.test(result.stderr))) throw new Error(`Unexpected CLI result: ${result.status}: ${result.stderr} ${result.stdout}`);
     return result.stdout;
   }
+  // Run the packaged skill from a copied Claude project skill directory.
+  // The converter runtime itself is installed without either connector.
+  const probe = join(temporary, 'gate-install'); mkdirSync(probe);
+  install(probe, archive);
+  const runtime = join(probe, 'node_modules', 'contextory');
+  const guard = join(temporary, 'converter no network #guard.mjs');
+  writeFileSync(guard, String.raw`import { registerHooks, syncBuiltinESMExports } from 'node:module';
+import net from 'node:net'; import tls from 'node:tls'; import http from 'node:http'; import https from 'node:https';
+const blocked = () => { throw new Error('Conversion must not touch the network or load a source adapter'); };
+globalThis.fetch = blocked; net.Socket.prototype.connect = blocked;
+for (const [module, names] of [[net, ['connect', 'createConnection']], [tls, ['connect']], [http, ['request', 'get']], [https, ['request', 'get']]]) for (const name of names) module[name] = blocked;
+syncBuiltinESMExports();
+registerHooks({resolve(specifier, context, next) { if (/(?:^contextory-(?:jira|github)(?:\/|$)|\/download\/provider\.js$)/.test(specifier)) blocked(); return next(specifier, context); }});
+`);
+  const convertEnv = { ...process.env, NODE_OPTIONS: '' };
+  for (const key of ['CONTEXTORY_JIRA_EMAIL', 'CONTEXTORY_JIRA_API_TOKEN', 'CONTEXTORY_GITHUB_TOKEN']) delete convertEnv[key];
+  const copySkill = cwd => {
+    const skill = join(cwd, '.claude', 'skills', 'contextory');
+    mkdirSync(join(cwd, '.claude', 'skills'), { recursive: true });
+    cpSync(join(runtime, 'skills/contextory'), skill, { recursive: true });
+    return join(skill, 'scripts/run.mjs');
+  };
+  const runSkill = (wrapper, cwd, args) => spawnSync(process.execPath, ['--import', pathToFileURL(guard).href, wrapper, '--runtime', runtime, ...args],
+    { cwd, encoding: 'utf8', env: convertEnv });
+  const testConversion = (cwd, downloadPath, evidence) => {
+    const wrapper = copySkill(cwd);
+    const args = ['--items-per-iteration', '1', '--iterations', '1'];
+    const directory = join(cwd, downloadPath);
+    const original = tree(directory);
+    const first = JSON.parse(expect(runSkill(wrapper, cwd, args), 3));
+    const pending = tree(directory);
+    if (first.converted !== 1 || first.remaining !== 1 || Object.keys(pending).length !== 1
+      || Object.entries(pending).some(([name, bytes]) => original[name] !== bytes)) throw new Error('Packed skill did not preserve the unconverted item');
+    const complete = JSON.parse(expect(runSkill(wrapper, cwd, args), 0));
+    const files = tree(join(cwd, 'contextory-okf/generated'));
+    const missingEvidence = evidence.filter(value => !Object.values(files).join('\n').includes(value));
+    if (complete.converted !== 1 || complete.remaining !== 0 || readdirSync(directory).length !== 0) throw new Error('Packed skill did not finish the queue');
+    if (!files['index.md'] || !files['contextory-pack.json']) throw new Error('Packed skill omitted the OKF index or manifest');
+    if (missingEvidence.length) throw new Error(`Packed skill omitted synthetic source evidence: ${missingEvidence.join(', ')}`);
+    const noOp = JSON.parse(expect(runSkill(wrapper, cwd, args), 0));
+    if (noOp.converted !== 0 || JSON.stringify(tree(join(cwd, 'contextory-okf/generated'))) !== JSON.stringify(files)) throw new Error('Packed skill retry changed an already-converted bundle');
+  };
+  const helpWrapper = copySkill(workspace);
+  if (!expect(runSkill(helpWrapper, workspace, ['--help']), 0).includes('--items-per-iteration')) throw new Error('Packed Claude skill wrapper did not launch');
+
   const jiraTarball = process.env.CONTEXTORY_TEST_JIRA_TARBALL;
   const githubTarball = process.env.CONTEXTORY_TEST_GITHUB_TARBALL;
   const githubConfig = { schemaVersion: 2, provider: { name: 'github', instance: 'packed-github', scope: { kind: 'repository', value: 'example/stories' } }, downloadDirectory: 'issues', limits: { maxTickets: 1 } };
@@ -127,7 +175,10 @@ try {
     if (custom.status !== 'complete' || custom.pending !== 2) throw new Error('Packed custom reference did not override default credentials');
     safeFailure({ ...customEnv, CTY_PACK_API_TOKEN: '' }, /Custom references never fall back to defaults/);
     if (containsSecret(JSON.stringify(tree(jira)))) throw new Error('Credentials persisted by packed custom Jira CLI');
-    console.log('Verified isolated Jira installation, safe diagnostics, checkpoint resume and unchanged JSON.');
+    testConversion(jira, 'tickets', ['Packed synthetic requirement', 'Synthetic comment evidence', 'https://example.invalid/comment']);
+    const afterSkill = JSON.parse(jiraRun(['start', '--verbose', '--json'], 3, customEnv));
+    if (afterSkill.downloaded !== 0 || afterSkill.pending !== 0) throw new Error('Jira requeued or failed on archived JSON after conversion');
+    console.log('Verified isolated Jira install, checkpoint resume and offline packed skill.');
   }
 
   const github = join(temporary, 'github-workspace'); mkdirSync(github);
@@ -150,10 +201,10 @@ try {
       return !ticket.acceptanceCriteria.value.text.includes('Conservar SVG') || !ticket.comments.items.length || bytes.includes('packed-github-token');
     })) throw new Error('GitHub did not preserve safe comments and checklist');
     githubRun(['resume', '--json'], 0, offlineEnv);
-    console.log('Verified user-facing npm install/exec with GitHub, Markdown, comments and PR exclusion.');
+    testConversion(github, 'issues', ['Conservar SVG', 'Revisión de prueba.', 'https://github.com/example/stories/issues/']);
+    console.log('Verified GitHub Markdown, comments, PR exclusion and offline packed skill.');
   }
 
-  const probe = join(temporary, 'gate-install'); mkdirSync(probe);
   const isolated = join(temporary, 'gate-workspace'); mkdirSync(isolated);
   install(probe, archive);
   const executable = installedCli(probe);

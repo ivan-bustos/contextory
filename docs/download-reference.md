@@ -13,12 +13,16 @@ Create `contextory.config.json` in the project where you will run Contextory:
     "siteUrl": "https://your-team.atlassian.net",
     "scope": { "kind": "project", "value": "NSA" }
   },
-  "downloadDirectory": "jira-downloads"
+  "downloadDirectory": "knowledge"
 }
 ```
 
 `downloadDirectory` is required and must be a safe directory relative to the
-project. JSON files are written there, not inside the private checkpoint directory.
+project. Both examples use `knowledge`, but the name is yours to choose. JSON files
+are written there, not inside the private checkpoint directory. The selected path
+is part of the checkpoint identity. If you already imported to another path, keep
+using it, or start a new workspace with the new path. Do not rename an active
+workspace’s download directory or edit its private checkpoint.
 Keep it out of Git if the tickets are private. `instance` is the actual Atlassian
 cloud ID. For a JQL scope, use `{ "kind": "jql", "value": "project = NSA" }`.
 
@@ -130,7 +134,7 @@ This example reads one repository and writes normalized JSON locally:
     "instance": "github-stories",
     "scope": { "kind": "repository", "value": "owner/repository" }
   },
-  "downloadDirectory": "downloads/github"
+  "downloadDirectory": "knowledge"
 }
 ```
 

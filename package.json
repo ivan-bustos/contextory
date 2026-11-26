@@ -37,7 +37,9 @@
     "dist/**/*.d.ts",
     "schemas/**/*.json",
     "README.md",
-    "docs/**/*.md"
+    "docs/**/*.md",
+    "skills/contextory/**/*.md",
+    "skills/contextory/**/*.mjs"
   ],
   "exports": {
     "./connector-sdk": "./dist/connector-sdk.js"

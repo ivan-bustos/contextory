@@ -3,7 +3,7 @@
 Save Jira tickets or GitHub issues as local JSON files you can read, search, or
 process later. Contextory runs the commands, saves the files, and remembers where
 a download stopped. The connector talks to Jira or GitHub. Contextory does not
-modify your source or convert the files with AI.
+modify your source. The separate offline skill converts downloaded JSON to OKF.
 
 ## 1. Choose one connector
 
@@ -34,8 +34,9 @@ For GitHub, use `./contextory-github-0.1.0.tgz` in place of the Jira file.
 
 Create `contextory.config.json` in the same folder. Copy the example and follow
 the credential instructions for [Jira](https://github.com/ivan-bustos/contextory-jira#configure)
-or [GitHub](https://github.com/ivan-bustos/contextory-github#configure). Keep your
-token out of that file and out of Git.
+or [GitHub](https://github.com/ivan-bustos/contextory-github#configure). Set
+`"downloadDirectory": "knowledge"` for a neutral folder name, or choose another
+workspace-relative path. Keep your token out of that file and out of Git.
 
 ```sh
 npm exec --offline -- contextory validate-config
@@ -60,5 +61,6 @@ Use `start` again to check for changes. Unchanged JSON files are not rewritten.
 Keep the download directory and `.contextory/` out of Git if the content is
 private.
 
+- [Turn downloaded JSON into OKF with Claude Code](docs/conversion-skill.md)
 - [Install, upgrade, and test the packages](docs/connector-packages.md)
 - [Configuration options, output formats, and troubleshooting](docs/download-reference.md)
