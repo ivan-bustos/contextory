@@ -1,41 +1,49 @@
-import { GitHubIssuesSource } from '../connectors/github/source.js';
-import { ConfigError, DEFAULT_JIRA_CREDENTIAL_REFERENCE, jiraCredentialReference } from '../config/index.js';
-import { createAuthenticatedJiraConnector } from '../connectors/jira/token-session.js';
-import { JiraApiTokenCredential } from '../connectors/jira/token-credential.js';
-import { JiraSyncSource } from '../connectors/jira/sync-source.js';
+import { ConfigError } from '../config/index.js';
+import type { ContextoryConfig } from '../config/index.js';
+import type { ConnectorOptions, GitHubConnectorConfig } from '../connector-sdk.js';
 import { FixtureSyncSource } from '../sync/fixture-source.js';
 import type { SyncSource } from '../sync/source.js';
 import { downloadAdapterConfig, validateDownloadConfig } from './config.js';
 import type { DownloadConfig } from './config.js';
+
+const packageFor = { 'jira-cloud': 'contextory-jira', github: 'contextory-github' } as const;
+
+interface ConnectorModule {
+  readonly connectorApiVersion: 1;
+  readonly providerId: keyof typeof packageFor;
+  readonly createSource: (options: ConnectorOptions<ContextoryConfig | GitHubConnectorConfig>) => Promise<SyncSource>;
+}
+
+/** Resolve only first-party package names, never a module or file path from config. */
+async function loadConnector(name: keyof typeof packageFor): Promise<ConnectorModule> {
+  const packageName = packageFor[name];
+  let entry: string;
+  try { entry = import.meta.resolve(packageName); }
+  catch { throw new ConfigError(`Install the ${packageName} connector next to Contextory to use this provider.`); }
+  let module: Partial<ConnectorModule>;
+  try { module = await import(entry) as Partial<ConnectorModule>; }
+  catch { throw new ConfigError(`Unable to load ${packageName}. Check that the connector and Contextory versions match.`); }
+  if (module.connectorApiVersion !== 1 || module.providerId !== name || typeof module.createSource !== 'function') {
+    throw new ConfigError(`Incompatible ${packageName}. Contextory requires connector API version 1.`);
+  }
+  return module as ConnectorModule;
+}
 
 export async function createDownloadSource(config: DownloadConfig, dependencies: {
   readonly environment?: Readonly<Record<string, string | undefined>>;
   readonly fetch?: typeof fetch;
 } = {}, signal?: AbortSignal): Promise<SyncSource> {
   const validated = validateDownloadConfig(config);
-  if (validated.provider.name === 'github') {
-    const variable = (validated.provider.credentialReference ?? 'env:CONTEXTORY_GITHUB').slice(4) + '_TOKEN';
-    const token = (dependencies.environment ?? process.env)[variable];
-    if (!token) throw new ConfigError('GitHub credentials are missing. Supply CONTEXTORY_GITHUB_TOKEN or NAME_TOKEN for env:NAME.');
-    return GitHubIssuesSource.connect({ instance: validated.provider.instance, repository: validated.provider.scope.value,
-      token, fetch: dependencies.fetch ?? globalThis.fetch }, signal);
-  }
-  const adapter = downloadAdapterConfig(validated);
-  if (adapter.source.connector === 'storyboard-fixture') return new FixtureSyncSource(adapter);
-  const reference = jiraCredentialReference(adapter.authentication);
-  const environment = dependencies.environment ?? process.env;
-  const name = reference.slice(4);
-  const email = environment[`${name}_EMAIL`]; const apiToken = environment[`${name}_API_TOKEN`];
-  if (!email || !apiToken) throw new ConfigError(reference === DEFAULT_JIRA_CREDENTIAL_REFERENCE
-    ? 'Jira credentials are missing. Supply CONTEXTORY_JIRA_EMAIL and CONTEXTORY_JIRA_API_TOKEN through your environment or password manager.'
-    : 'Jira credentials are missing. Supply NAME_EMAIL and NAME_API_TOKEN for the configured env:NAME reference. Custom references never fall back to defaults.');
-  try {
-    const credential = new JiraApiTokenCredential({ email, apiToken });
-    const connector = createAuthenticatedJiraConnector(adapter, { resolveCredential: async requested => requested === reference ? credential : undefined, fetch: dependencies.fetch ?? globalThis.fetch });
-    const authentication = await connector.authenticate(signal === undefined ? {} : { signal });
-    if (authentication.state !== 'authenticated') throw new Error();
-    return new JiraSyncSource(connector);
-  } catch {
-    throw new ConfigError('Jira authentication failed. Check the configured site, instance, credentials and access. No credential values were displayed.');
-  }
+  const provider = validated.provider;
+  if (provider.name === 'storyboard-fixture') return new FixtureSyncSource(downloadAdapterConfig(validated));
+  const connector = await loadConnector(provider.name);
+  const connectorConfig = provider.name === 'github' ? {
+    instance: provider.instance, repository: provider.scope.value,
+    ...(provider.credentialReference === undefined ? {} : { credentialReference: provider.credentialReference }),
+  } : downloadAdapterConfig(validated);
+  const source = await connector.createSource({ config: connectorConfig, environment: dependencies.environment ?? process.env,
+    fetch: dependencies.fetch ?? globalThis.fetch, ...(signal === undefined ? {} : { signal }) });
+  if (source.id !== provider.name || source.instance !== provider.instance ||
+    typeof source.discover !== 'function' || typeof source.read !== 'function') throw new ConfigError('Connector returned an incompatible source.');
+  return source;
 }

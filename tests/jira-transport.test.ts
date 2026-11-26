@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createJiraRequester, JiraFailure } from '../src/connectors/jira/transport.js';
-import type { JiraResponse } from '../src/connectors/jira/transport.js';
+import { createJiraRequester, JiraFailure } from 'contextory-jira/jira/transport.js';
+import type { JiraResponse } from 'contextory-jira/jira/transport.js';
 const request = { method: 'GET' as const, path: '/rest/api/3/issue/1' };
 const policy = { baseDelayMs: 0, maxDelayMs: 100, maxElapsedMs: 500, timeoutMs: 30, maxAttempts: 3 };
 

@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { JiraConnector } from '../src/connectors/jira/connector.js';
-import { JiraSyncSource } from '../src/connectors/jira/sync-source.js';
+import { JiraConnector } from 'contextory-jira/jira/connector.js';
+import { JiraSyncSource } from 'contextory-jira/jira/sync-source.js';
 import { normalizedRelevantContentHash } from '../src/core/relevant-content.js';
-import type { JiraRequest, JiraResponse } from '../src/connectors/jira/transport.js';
+import type { JiraRequest, JiraResponse } from 'contextory-jira/jira/transport.js';
 
 const start = '2026-10-13T14:00:00Z';
 const identity = { connector: 'jira-cloud', instance: 'synthetic-cloud', immutableId: '1' };

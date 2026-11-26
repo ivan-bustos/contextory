@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { JiraConnector } from '../src/connectors/jira/connector.js';
-import { normalizeJiraIssue, normalizeJiraRelationships } from '../src/connectors/jira/normalize.js';
-import type { JiraRequest, JiraResponse } from '../src/connectors/jira/transport.js';
+import { JiraConnector } from 'contextory-jira/jira/connector.js';
+import { normalizeJiraIssue, normalizeJiraRelationships } from 'contextory-jira/jira/normalize.js';
+import type { JiraRequest, JiraResponse } from 'contextory-jira/jira/transport.js';
 import type { Collection, Relationship, SourceIdentity, UnresolvedRelationshipTarget } from '../src/core/model.js';
 import { createRelationshipResolver } from '../src/core/relationships.js';
 import { assertNormalizedTicket } from '../src/core/validation.js';

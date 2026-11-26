@@ -1,6 +1,6 @@
 # Contextory
 
-Contextory downloads Jira Cloud or GitHub Issues content as JSON files. It does not run AI or convert
+Contextory downloads Jira Cloud or GitHub Issues content as JSON files. Install the [separate connector package](docs/connector-packages.md) for your provider. It does not run AI or convert
 those files into another format.
 
 ## Configure

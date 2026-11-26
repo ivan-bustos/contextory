@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 const { run } = await import(pathToFileURL(resolve('dist/cli/main.js')).href) as typeof import('../src/cli/main.js');
-import { extractAcceptanceCriteria } from '../src/connectors/github/source.js';
+import { extractAcceptanceCriteria } from 'contextory-github/source.js';
 
 const repo = 'example/stories';
 const endpoint = '/repos/' + repo;

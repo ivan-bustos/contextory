@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, readdirSync, symlinkSync, mkdirSync, existsSync, linkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { normalizeJiraComment } from '../src/connectors/jira/normalize.js';
+import { normalizeJiraComment } from 'contextory-jira/jira/normalize.js';
 import type { NormalizedTicket, SourceIdentity } from '../src/core/model.js';
 import type { SyncDiscoveryPage, SyncSource } from '../src/sync/source.js';
 import { validateDownloadConfig } from '../src/download/config.js';

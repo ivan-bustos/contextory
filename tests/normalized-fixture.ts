@@ -1,4 +1,4 @@
-import { normalizeJiraIssue, normalizeJiraComment } from '../src/connectors/jira/normalize.js';
+import { normalizeJiraIssue, normalizeJiraComment } from 'contextory-jira/jira/normalize.js';
 import type { NormalizedTicket, Relationship, SourceIdentity } from '../src/core/model.js';
 export const snapshotAt = '2026-10-09T14:00:00Z';
 export const options = { instance: 'sample-cloud', siteUrl: 'https://example.atlassian.net', observedAt: snapshotAt, acceptanceCriteriaField: 'customfield_10042' };

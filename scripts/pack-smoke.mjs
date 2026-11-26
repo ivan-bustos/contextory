@@ -76,39 +76,61 @@ try {
   for (const command of ['init', 'sync', 'status', 'pause', 'inbox', 'retrieve', 'evidence', 'config']) run([...common, command], workspace, 2, offlineEnv);
   for (const flag of ['--config', '--provider', '--max-tickets', '--recover-locks']) run([...common, 'start', flag, 'private-marker'], workspace, 2, offlineEnv);
 
-  const jira = join(temporary, 'jira-workspace'); mkdirSync(jira);
-  const jiraConfig = { schemaVersion: 2, provider: { name: 'jira-cloud', instance: 'packed-cloud', siteUrl: 'https://packed-fixture.atlassian.net', scope: { kind: 'project', value: 'DEMO' } }, downloadDirectory: 'tickets', limits: { pageSize: 1, maxTickets: 1 } };
-  writeFileSync(join(jira, 'contextory.config.json'), JSON.stringify(jiraConfig));
-  const env = { ...process.env, CONTEXTORY_JIRA_EMAIL: 'packed-user@example.invalid', CONTEXTORY_JIRA_API_TOKEN: 'packed-token-sentinel', CTY_PACK_FAILURE: '', CTY_PACK_UNSAFE_COMMENT: '', NODE_OPTIONS: `--import=${pathToFileURL(resolve('scripts/jira-pack-fixture.mjs')).href}` };
-  const jiraRun = (args, expectedStatus = 0, environment = env) => run([...common, ...args], jira, expectedStatus, environment);
-  const configBytes = readFileSync(join(jira, 'contextory.config.json'), 'utf8');
-  const original = JSON.stringify(tree(jira));
-  jiraRun(['validate-config', '--json'], 0, offlineEnv);
-  if (JSON.stringify(tree(jira)) !== original) throw new Error('Packed Jira validation was not local and read-only');
-  const secrets = [env.CONTEXTORY_JIRA_EMAIL, env.CONTEXTORY_JIRA_API_TOKEN, Buffer.from(`${env.CONTEXTORY_JIRA_EMAIL}:${env.CONTEXTORY_JIRA_API_TOKEN}`).toString('base64')];
-  const containsSecret = text => secrets.some(secret => text.includes(secret));
-  const safeFailure = (extra, expected) => {
-    const failure = spawnSync(process.execPath, [npmCli, ...common, 'start', '--json'], { cwd: jira, encoding: 'utf8', env: { ...env, ...extra } });
-    if (failure.status !== 2 || !expected.test(failure.stderr)) throw new Error('Packed Jira failure was not reported safely');
-    if (containsSecret(failure.stdout + failure.stderr) || /opaque remote body/.test(failure.stdout + failure.stderr)) throw new Error('Packed Jira failure exposed credentials or remote content');
-  };
-  for (const [extra, expected] of [[{ CONTEXTORY_JIRA_API_TOKEN: '' }, /CONTEXTORY_JIRA_EMAIL and CONTEXTORY_JIRA_API_TOKEN/], [{ CTY_PACK_FAILURE: '401' }, /Jira authentication failed/], [{ CTY_PACK_FAILURE: '403' }, /Jira authentication failed/]]) safeFailure(extra, expected);
-  if (existsSync(join(jira, '.contextory')) || existsSync(join(jira, 'tickets'))) throw new Error('Failed Jira authentication initialized work');
-  const bounded = JSON.parse(jiraRun(['start', '--json'], 3));
-  if (bounded.downloaded !== 1 || bounded.status !== 'paused') throw new Error('Packed Jira start did not retain bounded progress');
-  const complete = JSON.parse(jiraRun(['resume', '--json']));
-  if (complete.status !== 'complete' || complete.pending !== 2) throw new Error('Packed Jira resume failed');
-  checkDownloads(join(jira, 'tickets'), 2);
-  const noOp = JSON.stringify(tree(jira)); jiraRun(['resume', '--json'], 0, offlineEnv);
-  if (JSON.stringify(tree(jira)) !== noOp) throw new Error('Packed Jira completed resume changed durable data');
-  if (readFileSync(join(jira, 'contextory.config.json'), 'utf8') !== configBytes) throw new Error('Packed Jira start rewrote configuration');
-  if (containsSecret(JSON.stringify(tree(jira)))) throw new Error('Credentials persisted by packed Jira CLI');
-  writeFileSync(join(jira, 'contextory.config.json'), JSON.stringify({ ...jiraConfig, provider: { ...jiraConfig.provider, credentialReference: 'env:CTY_PACK' } }));
-  const customEnv = { ...env, CONTEXTORY_JIRA_EMAIL: 'unused-default@example.invalid', CONTEXTORY_JIRA_API_TOKEN: 'unused-default-token', CTY_PACK_EMAIL: env.CONTEXTORY_JIRA_EMAIL, CTY_PACK_API_TOKEN: env.CONTEXTORY_JIRA_API_TOKEN };
-  jiraRun(['start', '--json'], 3, customEnv);
-  const custom = JSON.parse(jiraRun(['resume', '--json'], 0, customEnv));
-  if (custom.status !== 'complete' || custom.pending !== 2) throw new Error('Packed custom reference did not override default credentials');
-  safeFailure({ ...customEnv, CTY_PACK_API_TOKEN: '' }, /Custom references never fall back to defaults/);
-  if (containsSecret(JSON.stringify(tree(jira)))) throw new Error('Credentials persisted by packed custom Jira CLI');
-  console.log(`Verified local npx-compatible tarball: ${files.length} allowlisted files; three-command help/version, offline validation, bounded start/resume, configured JSON destination and metadata, completed no-op, removed command rejection, mocked Jira authentication and credential isolation passed.`);
+  if (files.some(path => /^dist\/connectors\/(?:jira|github)\//.test(path))) throw new Error('Vendor implementations must not ship in core');
+  if (!files.includes('dist/connector-sdk.js')) throw new Error('Packed connector SDK is missing');
+  const jiraTarball = process.env.CONTEXTORY_TEST_JIRA_TARBALL;
+  if (!jiraTarball) {
+    console.log(`Verified standalone core tarball: ${files.length} allowlisted files and offline CLI fixture.`);
+  } else {
+    const jira = join(temporary, 'jira-workspace'); mkdirSync(jira);
+    const jiraConfig = { schemaVersion: 2, provider: { name: 'jira-cloud', instance: 'packed-cloud', siteUrl: 'https://packed-fixture.atlassian.net', scope: { kind: 'project', value: 'DEMO' } }, downloadDirectory: 'tickets', limits: { pageSize: 1, maxTickets: 1 } };
+    writeFileSync(join(jira, 'contextory.config.json'), JSON.stringify(jiraConfig));
+    const env = { ...process.env, CONTEXTORY_JIRA_EMAIL: 'packed-user@example.invalid', CONTEXTORY_JIRA_API_TOKEN: 'packed-token-sentinel', CTY_PACK_FAILURE: '', CTY_PACK_UNSAFE_COMMENT: '', NODE_OPTIONS: `--import=${pathToFileURL(resolve('scripts/jira-pack-fixture.mjs')).href}` };
+    // Use installed tarballs, not a development link or a registry lookup for a first-party package.
+    run(['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock',
+      archive, resolve(jiraTarball)], jira);
+    const packed = resolve(jira, 'node_modules/contextory/dist/cli/main.js');
+    const jiraRun = (args, expectedStatus = 0, environment = env, entry = packed) => {
+      const result = spawnSync(process.execPath, [entry, ...args], { cwd: jira, encoding: 'utf8', env: environment });
+      if (result.error) throw result.error;
+      if (result.status !== expectedStatus) throw new Error('Packed Jira CLI returned unexpected status: ' + result.status + ': ' + result.stderr);
+      return result.stdout;
+    };
+    const configBytes = readFileSync(join(jira, 'contextory.config.json'), 'utf8');
+    const original = configBytes;
+    jiraRun(['validate-config', '--json'], 0, offlineEnv);
+    if (readFileSync(join(jira, 'contextory.config.json'), 'utf8') !== original || existsSync(join(jira, '.contextory'))) throw new Error('Packed Jira validation was not local and read-only');
+    const secrets = [env.CONTEXTORY_JIRA_EMAIL, env.CONTEXTORY_JIRA_API_TOKEN, Buffer.from(`${env.CONTEXTORY_JIRA_EMAIL}:${env.CONTEXTORY_JIRA_API_TOKEN}`).toString('base64')];
+    const containsSecret = text => secrets.some(secret => text.includes(secret));
+    const safeFailure = (extra, expected) => {
+      const failure = spawnSync(process.execPath, [packed, 'start', '--json'], { cwd: jira, encoding: 'utf8', env: { ...env, ...extra } });
+      if (failure.status !== 2 || !expected.test(failure.stderr)) throw new Error('Packed Jira failure was not reported safely');
+      if (containsSecret(failure.stdout + failure.stderr) || /opaque remote body/.test(failure.stdout + failure.stderr)) throw new Error('Packed Jira failure exposed credentials or remote content');
+    };
+    for (const [extra, expected] of [[{ CONTEXTORY_JIRA_API_TOKEN: '' }, /CONTEXTORY_JIRA_EMAIL and CONTEXTORY_JIRA_API_TOKEN/], [{ CTY_PACK_FAILURE: '401' }, /Jira authentication failed/], [{ CTY_PACK_FAILURE: '403' }, /Jira authentication failed/]]) safeFailure(extra, expected);
+    if (existsSync(join(jira, '.contextory')) || existsSync(join(jira, 'tickets'))) throw new Error('Failed Jira authentication initialized work');
+    const predecessor = process.env.CONTEXTORY_TEST_PRE_SPLIT_CLI;
+    const bounded = JSON.parse(jiraRun(['start', '--json'], 3, env, predecessor ? resolve(predecessor) : packed));
+    if (bounded.downloaded !== 1 || bounded.status !== 'paused') throw new Error('Packed Jira start did not retain bounded progress');
+    const beforeResume = tree(join(jira, 'tickets'));
+    const complete = JSON.parse(jiraRun(['resume', '--json']));
+    const afterResume = tree(join(jira, 'tickets'));
+    if (Object.entries(beforeResume).some(([name, content]) => afterResume[name] !== content)) {
+      throw new Error('Migration rewrote an already completed Jira ticket');
+    }
+    if (complete.status !== 'complete' || complete.pending !== 2) throw new Error('Packed Jira resume failed');
+    checkDownloads(join(jira, 'tickets'), 2);
+    const noOp = JSON.stringify({ config: readFileSync(join(jira, 'contextory.config.json'), 'utf8'), state: tree(join(jira, '.contextory')), tickets: tree(join(jira, 'tickets')) }); jiraRun(['resume', '--json'], 0, offlineEnv);
+    if (JSON.stringify({ config: readFileSync(join(jira, 'contextory.config.json'), 'utf8'), state: tree(join(jira, '.contextory')), tickets: tree(join(jira, 'tickets')) }) !== noOp) throw new Error('Packed Jira completed resume changed durable data');
+    if (readFileSync(join(jira, 'contextory.config.json'), 'utf8') !== configBytes) throw new Error('Packed Jira start rewrote configuration');
+    if (containsSecret(JSON.stringify({ config: readFileSync(join(jira, 'contextory.config.json'), 'utf8'), state: tree(join(jira, '.contextory')), tickets: tree(join(jira, 'tickets')) }))) throw new Error('Credentials persisted by packed Jira CLI');
+    writeFileSync(join(jira, 'contextory.config.json'), JSON.stringify({ ...jiraConfig, provider: { ...jiraConfig.provider, credentialReference: 'env:CTY_PACK' } }));
+    const customEnv = { ...env, CONTEXTORY_JIRA_EMAIL: 'unused-default@example.invalid', CONTEXTORY_JIRA_API_TOKEN: 'unused-default-token', CTY_PACK_EMAIL: env.CONTEXTORY_JIRA_EMAIL, CTY_PACK_API_TOKEN: env.CONTEXTORY_JIRA_API_TOKEN };
+    jiraRun(['start', '--json'], 3, customEnv);
+    const custom = JSON.parse(jiraRun(['resume', '--json'], 0, customEnv));
+    if (custom.status !== 'complete' || custom.pending !== 2) throw new Error('Packed custom reference did not override default credentials');
+    safeFailure({ ...customEnv, CTY_PACK_API_TOKEN: '' }, /Custom references never fall back to defaults/);
+    if (containsSecret(JSON.stringify({ config: readFileSync(join(jira, 'contextory.config.json'), 'utf8'), state: tree(join(jira, '.contextory')), tickets: tree(join(jira, 'tickets')) }))) throw new Error('Credentials persisted by packed custom Jira CLI');
+    console.log(`Verified local npx-compatible tarball: ${files.length} allowlisted files; three-command help/version, offline validation, bounded start/resume, configured JSON destination and metadata, completed no-op, removed command rejection, mocked Jira authentication and credential isolation passed.`);
+  }
 } finally { rmSync(temporary, { recursive: true, force: true }); }
