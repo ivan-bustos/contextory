@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const executable = process.env.CONTEXTORY_TEST_CLI ?? resolve('dist/cli/main.js');
+const executable = resolve('dist-tests/tests/fixture-cli-entry.js');
 function files(root: string, prefix = ''): Record<string, string> {
   return Object.fromEntries(readdirSync(join(root, prefix), { withFileTypes: true }).flatMap(entry => {
     const relative = prefix ? `${prefix}/${entry.name}` : entry.name;

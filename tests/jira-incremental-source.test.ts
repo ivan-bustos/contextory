@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { JiraConnector } from '../src/connectors/jira/connector.js';
-import { JiraSyncSource } from '../src/connectors/jira/sync-source.js';
+import { JiraConnector } from 'contextory-jira/jira/connector.js';
+import { JiraSyncSource } from 'contextory-jira/jira/sync-source.js';
 import { normalizedRelevantContentHash } from '../src/core/relevant-content.js';
-import type { JiraRequest, JiraResponse } from '../src/connectors/jira/transport.js';
+import type { JiraRequest, JiraResponse } from 'contextory-jira/jira/transport.js';
+
+const { downloadDiagnostic } = await import(new URL('../../dist/download/diagnostics.js', import.meta.url).href) as typeof import('../src/download/diagnostics.js');
+const { ticketForError } = await import(new URL('../../dist/core/ticket-diagnostic.js', import.meta.url).href) as typeof import('../src/core/ticket-diagnostic.js');
 
 const start = '2026-10-13T14:00:00Z';
 const identity = { connector: 'jira-cloud', instance: 'synthetic-cloud', immutableId: '1' };
@@ -102,4 +105,72 @@ test('a comment middle-page failure keeps detail work retryable instead of expor
 test('a relationship retrieval failure remains retryable and does not look known-empty', async () => {
   const { source: reader } = source([issue(), ok({ startAt: 0, total: 0, comments: [] }), { status: 403, body: {} }]);
   await assert.rejects(reader.read(identity, {}), { code: 'access-denied' });
+});
+
+
+for (const [status, code] of [[401, 'jira-authentication'], [403, 'jira-permission'], [404, 'jira-not-found-or-inaccessible'], [429, 'jira-rate-limit'], [503, 'jira-unavailable']] as const) {
+  test(`Jira source retains fixed diagnostics for HTTP ${status} ticket and discovery failures`, async () => {
+    for (const stage of ['ticket', 'discovery']) {
+      const { source: reader } = source([{ status, body: 'synthetic-private-remote-body' }]);
+      await assert.rejects(stage === 'ticket' ? reader.read(identity, {}) : reader.discover({ pageSize: 10 }), error => {
+        assert.equal(downloadDiagnostic(error).code, code);
+        assert.doesNotMatch(JSON.stringify(downloadDiagnostic(error)), /synthetic-private/u);
+        return true;
+      });
+    }
+  });
+}
+
+test('Jira source reports comment pagination and changing-result failures with a safe ticket key', async () => {
+  const cases = [
+    { pages: [ok({ startAt: 99, total: 0, comments: [] })], code: 'jira-comment-pagination' },
+    { pages: [ok({ startAt: 0, total: 2, comments: [comment('first')] }), ok({ startAt: 1, total: 1, comments: [] })], code: 'jira-changing-results' },
+    { pages: [ok({ startAt: 0, total: 1, comments: [{ body: 'synthetic-private-comment' }] })], code: 'jira-invalid-comment' },
+  ];
+  for (const { pages, code } of cases) {
+    const { source: reader } = source([issue(), ...pages]);
+    await assert.rejects(reader.read(identity, {}), error => {
+      assert.equal(downloadDiagnostic(error).code, code); assert.equal(ticketForError(error), 'TEST-1');
+      assert.doesNotMatch(JSON.stringify(downloadDiagnostic(error)), /synthetic-private|first/u);
+      return true;
+    });
+  }
+});
+
+test('Jira incomplete discovery retains a safe reason without source metadata', async () => {
+  const result = await source([ok({ issues: [{ id: '1' }, { key: 'TEST-2', summary: 'synthetic-private-summary' }], isLast: true })]).source.discover({ pageSize: 10 });
+  assert.equal(result.complete, false); assert.ok(result.failure); assert.equal(result.checkpoint, undefined);
+  assert.equal(downloadDiagnostic(result.failure).code, 'jira-invalid-issue');
+  assert.doesNotMatch(JSON.stringify(downloadDiagnostic(result.failure)), /synthetic-private/u);
+});
+
+test('Jira network and request deadline failures stay distinguishable', async () => {
+  for (const [mode, code] of [['network', 'jira-network'], ['timeout', 'jira-timeout']] as const) {
+    const connector = new JiraConnector({ instance: identity.instance, siteUrl: 'https://fixture.atlassian.net', scope: { kind: 'jql', value: 'project = TEST' },
+      retry: { maxAttempts: 1, timeoutMs: 5, maxElapsedMs: 100, baseDelayMs: 0, maxDelayMs: 0 },
+      transport: async () => { if (mode === 'network') throw new Error('synthetic-private-network-error'); return new Promise(() => {}); } });
+    await assert.rejects(new JiraSyncSource(connector).read(identity, {}), error => {
+      assert.equal(downloadDiagnostic(error).code, code);
+      assert.doesNotMatch(JSON.stringify(downloadDiagnostic(error)), /synthetic-private/u);
+      return true;
+    });
+  }
+});
+
+
+test('Jira relationship coverage failures keep their exact fixed reason', async () => {
+  for (const [fields, code] of [
+    [{ issuelinks: [] }, 'jira-subtasks-missing'],
+    [{ subtasks: [] }, 'jira-issuelinks-missing'],
+    [{ subtasks: [], issuelinks: [{ id: '7', type: { name: 'synthetic-private-label' } }] }, 'jira-issue-link-endpoint-missing'],
+    [{ subtasks: [], issuelinks: [{ id: '7', type: { name: 'Blocks' }, outwardIssue: { id: '2' } }] }, 'jira-issue-link-label-missing'],
+  ] as const) {
+    const { source: reader } = source([issue(), ok({ startAt: 0, total: 0, comments: [] }), ok({ id: '1', fields })]);
+    await assert.rejects(reader.read(identity, {}), error => {
+      assert.equal(downloadDiagnostic(error).code, code);
+      assert.equal(ticketForError(error), 'TEST-1');
+      assert.doesNotMatch(JSON.stringify(downloadDiagnostic(error)), /synthetic-private/u);
+      return true;
+    });
+  }
 });

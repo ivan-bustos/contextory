@@ -5,9 +5,11 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, readdirSync, symlinkSync, mkdirSync, existsSync, linkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { normalizeJiraComment } from '../src/connectors/jira/normalize.js';
+import { normalizeJiraComment } from 'contextory-jira/jira/normalize.js';
 import type { NormalizedTicket, SourceIdentity } from '../src/core/model.js';
 import type { SyncDiscoveryPage, SyncSource } from '../src/sync/source.js';
+import { SyncSourceError } from '../src/sync/source.js';
+import type { DownloadEvent } from '../src/download/diagnostics.js';
 import { validateDownloadConfig } from '../src/download/config.js';
 import { readDownloadStatus, runDownload } from '../src/download/engine.js';
 import { downloadDirectory, envelopeFingerprint, hasDownloadState, hashTicket, readDownloadState, readEnvelope, ticketId, ticketPath, withDownloadLock, writeDownloadState } from '../src/download/store.js';
@@ -32,7 +34,7 @@ class Source implements SyncSource {
     this.requests.push(request);
     return this.pages?.shift() ?? { items: this.tickets.map(ticket => ({ identity: ticket.identity })), nextCursor: null, checkpoint: 'checkpoint-1', complete: true };
   }
-  async read(identity: SourceIdentity): Promise<NormalizedTicket> {
+  async read(identity: SourceIdentity, _request: Parameters<SyncSource['read']>[1] = {}): Promise<NormalizedTicket> {
     this.reads.push(identity.immutableId);
     if (this.fail.has(identity.immutableId)) throw new Error('Never display secret remote errors');
     return this.tickets.find(ticket => ticket.identity.immutableId === identity.immutableId)!;
@@ -72,6 +74,7 @@ test('initial pagination persists every type as JSON, without producing OKF; lat
     assert.equal(second.unchanged, 5); assert.equal(second.pending, 0);
     assert.deepEqual(readdirSync(join(root, config.downloadDirectory)).map(name => readFileSync(join(root, config.downloadDirectory, name), 'utf8')), before);
     assert.equal(repeat.requests[0]?.checkpoint, 'checkpoint-1');
+    assert.equal(repeat.requests[0]?.forceFull, undefined);
     const resumed = new Source(tickets);
     assert.equal((await runDownload({ root, config, source: resumed, mode: 'resume' })).status, 'complete');
     assert.equal(resumed.requests.length, 0);
@@ -84,9 +87,11 @@ test('ticket bound pauses with persisted cursor and pending work; resume finishe
     for (let index = 0; index < 3; index++) {
       const result = await runDownload({ root, config: bounded, source, mode: index ? 'resume' : 'start' });
       assert.equal(result.status, index === 2 ? 'complete' : 'paused');
+      assert.equal(result.discovered, 3);
       if (index < 2) assert.equal(readDownloadState(root, config).checkpoint, undefined);
     }
     assert.deepEqual(source.reads, ['1', '2', '3']); assert.equal(source.requests.length, 1);
+    assert.equal(source.requests[0]?.forceFull, undefined);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 test('failed tickets do not block other downloads or advance watermark and retry on resume', async () => {
@@ -94,12 +99,193 @@ test('failed tickets do not block other downloads or advance watermark and retry
   try {
     const first = await runDownload({ root, config, source, mode: 'start' });
     assert.equal(first.status, 'incomplete'); assert.equal(first.failed, 1); assert.equal(first.downloaded, 1);
+    assert.equal(first.pending, 1); assert.equal(first.retryPending, 1);
     assert.equal(readDownloadState(root, config).checkpoint, undefined);
     source.fail.clear();
     const second = await runDownload({ root, config, source, mode: 'resume' });
     assert.equal(second.status, 'complete'); assert.equal(second.downloaded, 1);
     assert.deepEqual(source.reads, ['1', '2', '1']);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('start after an incomplete baseline rechecks tickets and comments without rewriting unchanged converted JSON', async () => {
+  const root = directory(); const original = [ticket('1'), ticket('2'), ticket('3')];
+  const source = new Source(original, undefined, new Set(['3']));
+  try {
+    assert.equal((await runDownload({ root, config, source, mode: 'start' })).failed, 1);
+    for (const envelope of envelopes(root)) markConverted(root, envelope);
+    const unchangedPath = ticketPath(root, config, ticketId(original[1]!.identity));
+    const unchangedBytes = readFileSync(unchangedPath, 'utf8');
+    const comment = normalizeJiraComment({ id: 'comment', body: 'New comment without a ticket timestamp change', created: '2026-10-01T08:00:00Z', updated: '2026-10-01T08:00:00Z' }, { ...options, ticket: original[0]!.identity });
+    source.tickets = [{ ...original[0]!, comments: { state: 'complete', items: [comment] } }, ...original.slice(1)];
+    source.reads = []; source.requests = [];
+    const second = await runDownload({ root, config, source, mode: 'start' });
+    assert.equal(second.status, 'incomplete'); assert.equal(second.failed, 1);
+    assert.equal(second.downloaded, 1); assert.equal(second.unchanged, 1);
+    assert.equal(second.pending, 1); assert.equal(second.retryPending, 1);
+    assert.equal(source.requests[0]?.checkpoint, undefined);
+    assert.deepEqual(source.reads, ['1', '2', '3']);
+    assert.equal(readFileSync(unchangedPath, 'utf8'), unchangedBytes);
+    assert.deepEqual(readEnvelope(ticketPath(root, config, ticketId(original[0]!.identity))).conversion, { status: 'awaiting-conversion', reason: 'updated' });
+    source.fail.clear(); source.reads = []; source.requests = [];
+    const resumed = await runDownload({ root, config, source, mode: 'resume' });
+    assert.equal(resumed.status, 'complete'); assert.equal(resumed.retryPending, 0);
+    assert.deepEqual(source.reads, ['3']); assert.equal(source.requests.length, 0);
+    assert.equal(readFileSync(unchangedPath, 'utf8'), unchangedBytes);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('start resets an expired cursor but preserves invisible pending tickets without duplicate reads', async () => {
+  const root = directory(); const tickets = [ticket('1'), ticket('2'), ticket('3')];
+  const first = new Source(tickets, [{ items: tickets.slice(0, 2).map(ticket => ({ identity: ticket.identity })), nextCursor: 'expired' }]);
+  try {
+    assert.equal((await runDownload({ root, config: { ...config, limits: { ...config.limits, maxTickets: 1 } }, source: first, mode: 'start' })).status, 'paused');
+    assert.equal(readDownloadState(root, config).scan?.cursor, 'expired');
+    const source = new Source(tickets, [
+      { items: [{ identity: tickets[0]!.identity }], nextCursor: 'fresh' },
+      { items: [{ identity: tickets[2]!.identity }], nextCursor: null, checkpoint: 'fresh-checkpoint' },
+    ], new Set(['2']));
+    const result = await runDownload({ root, config, source, mode: 'start' });
+    assert.equal(result.status, 'incomplete'); assert.equal(result.failed, 1); assert.equal(result.retryPending, 1);
+    assert.deepEqual(source.requests.map(request => request.pageCursor), [undefined, 'fresh']);
+    assert.ok(source.requests.every(request => request.forceFull === undefined));
+    assert.deepEqual(source.reads, ['1', '3', '2']);
+    assert.equal(envelopes(root).length, 2); assert.equal(readDownloadState(root, config).checkpoint, undefined);
+    source.fail.clear(); source.requests = []; source.reads = [];
+    assert.equal((await runDownload({ root, config, source, mode: 'resume' })).status, 'complete');
+    assert.deepEqual(source.reads, ['2']); assert.equal(source.requests.length, 0);
+    assert.equal(readDownloadState(root, config).checkpoint, 'fresh-checkpoint');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('start retains carried pending identities across duration bounds and a resumed fresh scan', async t => {
+  const root = directory(); const tickets = [ticket('1'), ticket('2')];
+  const source = new Source(tickets, undefined, new Set(['2']));
+  try {
+    await runDownload({ root, config, source, mode: 'start' });
+    source.fail.clear(); source.reads = []; source.requests = [];
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-09T10:00:00.000Z') });
+    source.discover = async request => {
+      source.requests.push(request);
+      if (request.pageCursor === undefined) {
+        t.mock.timers.setTime(Date.parse('2026-11-09T10:00:02.000Z'));
+        return { items: [{ identity: tickets[0]!.identity }], nextCursor: 'next' };
+      }
+      return { items: [{ identity: tickets[1]!.identity }], nextCursor: null, checkpoint: 'new' };
+    };
+    const bounded = { ...config, limits: { ...config.limits, maxDurationSeconds: 1 } };
+    const paused = await runDownload({ root, config: bounded, source, mode: 'start' });
+    assert.equal(paused.status, 'paused'); assert.equal(paused.retryPending, 2);
+    assert.equal(readDownloadState(root, config).scan?.previousPending?.length, 1);
+    assert.equal(source.reads.length, 0);
+    assert.equal((await runDownload({ root, config: bounded, source, mode: 'resume' })).status, 'complete');
+    assert.deepEqual(source.reads, ['1', '2']);
+    assert.deepEqual(source.requests.map(request => [request.checkpoint, request.pageCursor]), [[undefined, undefined], [undefined, 'next']]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('resume preserves legacy cursor binding without requiring new optional scan fields', async () => {
+  const root = directory(); const source = new Source([ticket('1')]);
+  try {
+    await runDownload({ root, config, source, mode: 'start' });
+    const state = readDownloadState(root, config);
+    state.scan = { done: false, coverage: true, cursor: 'legacy', cursors: [], pending: [], seen: [] };
+    withDownloadLock(root, () => writeDownloadState(root, state));
+    source.pages = [{ items: [], nextCursor: null }]; source.requests = [];
+    assert.equal((await runDownload({ root, config, source, mode: 'resume' })).status, 'complete');
+    assert.equal(source.requests[0]?.pageCursor, 'legacy'); assert.equal(source.requests[0]?.forceFull, undefined);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('completed start passes its checkpoint to bulk discovery and reads only returned changes', async () => {
+  const root = directory(); const source = new Source([ticket('1'), ticket('2'), ticket('3')]);
+  try {
+    await runDownload({ root, config, source, mode: 'start' });
+    for (const envelope of envelopes(root)) markConverted(root, envelope);
+    const unchangedPath = ticketPath(root, config, ticketId(ticket('2').identity)); const unchangedBytes = readFileSync(unchangedPath, 'utf8');
+    source.tickets[0] = { ...ticket('1'), title: { state: 'available', value: 'Changed ticket' } };
+    source.pages = [{ items: [{ identity: ticket('1').identity }], nextCursor: null, checkpoint: 'checkpoint-2', discoveryMode: 'incremental' }];
+    source.requests = []; source.reads = [];
+    const changed = await runDownload({ root, config, source, mode: 'start' });
+    assert.equal(changed.status, 'complete'); assert.equal(changed.downloaded, 1); assert.equal(changed.failed, 0);
+    assert.equal(source.requests[0]?.checkpoint, 'checkpoint-1'); assert.equal(source.requests[0]?.forceFull, undefined);
+    assert.deepEqual(source.reads, ['1']); assert.equal(readFileSync(unchangedPath, 'utf8'), unchangedBytes);
+    source.pages = [{ items: [], nextCursor: null, checkpoint: 'checkpoint-3', discoveryMode: 'incremental' }]; source.reads = [];
+    const empty = await runDownload({ root, config, source, mode: 'start' });
+    assert.equal(empty.status, 'complete'); assert.equal(empty.failed, 0); assert.equal(empty.downloaded, 0);
+    assert.deepEqual(source.reads, []); assert.equal(readDownloadState(root, config).checkpoint, 'checkpoint-3');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('safe events identify the failed source phase without leaking provider values', async () => {
+  const root = directory(); const source = new Source([ticket('1')]); const events: DownloadEvent[] = [];
+  source.read = async (identity, request = {}) => {
+    source.reads.push(identity.immutableId);
+    request.onActivity?.({ phase: 'reading-ticket', ticket: 'https://private.invalid?token=secret' });
+    request.onActivity?.({ phase: 'reading-comments', ticket: 'DEMO-1' });
+    const error = new SyncSourceError('access-denied', false);
+    error.message = 'Never display secret remote errors';
+    throw error;
+  };
+  try {
+    const result = await runDownload({ root, config, source, mode: 'start', onEvent: event => events.push(event) });
+    assert.equal(result.failed, 1); assert.equal(result.retryPending, 1);
+    const failure = events.find(event => event.phase === 'failed')!;
+    assert.equal(failure.stage, 'reading-comments'); assert.equal(failure.ticket, 'DEMO-1');
+    assert.equal(failure.id, ticketId(ticket('1').identity)); assert.equal(failure.diagnostic?.code, 'access-denied');
+    assert.doesNotMatch(JSON.stringify(events), /private\.invalid|token=|Never display/);
+    assert.equal(events.filter(event => event.phase === 'reading-ticket').length, 1);
+    source.read = async () => ticket('1'); events.length = 0;
+    assert.equal((await runDownload({ root, config, source, mode: 'resume', onEvent: event => events.push(event) })).status, 'complete');
+    assert.ok(events.some(event => event.phase === 'downloaded')); assert.ok(events.some(event => event.phase === 'validating'));
+    events.length = 0;
+    const unchanged = await runDownload({ root, config, source, mode: 'start', onEvent: event => events.push(event) });
+    assert.equal(unchanged.unchanged, 1); assert.equal(unchanged.failed, 0);
+    assert.ok(events.some(event => event.phase === 'unchanged')); assert.ok(!events.some(event => event.phase === 'failed'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('partial discovery emits a safe reason and keeps the previous checkpoint', async () => {
+  const root = directory(); const source = new Source([]); const events: DownloadEvent[] = [];
+  try {
+    await runDownload({ root, config, source, mode: 'start' });
+    source.pages = [{ items: [], nextCursor: null, checkpoint: 'uncommitted', complete: false, failure: new SyncSourceError('rate-limited') }];
+    const result = await runDownload({ root, config, source, mode: 'start', onEvent: event => events.push(event) });
+    assert.equal(result.status, 'incomplete'); assert.equal(result.failed, 1);
+    assert.equal(events.find(event => event.phase === 'failed')?.diagnostic?.code, 'rate-limited');
+    assert.equal(readDownloadState(root, config).checkpoint, 'checkpoint-1');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('throwing diagnostic and progress observers cannot fail successful reads, writes or unchanged comparisons', async () => {
+  const root = directory(); const source = new Source([ticket('1')]);
+  const onEvent = (): never => { throw new Error('Observer failed'); };
+  const original = source.read.bind(source);
+  source.read = async (identity, request = {}) => { request.onActivity?.({ phase: 'reading-comments', ticket: 'DEMO-1' }); return original(identity); };
+  try {
+    const first = await runDownload({ root, config, source, mode: 'start', onEvent, onProgress: onEvent });
+    assert.equal(first.status, 'complete'); assert.equal(first.downloaded, 1); assert.equal(first.failed, 0);
+    const second = await runDownload({ root, config, source, mode: 'start', onEvent, onProgress: onEvent });
+    assert.equal(second.status, 'complete'); assert.equal(second.unchanged, 1); assert.equal(second.failed, 0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a source that returns after abort cannot complete discovery or save an interrupted read', async () => {
+  for (const phase of ['discover', 'read'] as const) {
+    const root = directory(); const source = new Source([ticket('1')]); const controller = new AbortController();
+    const original = source[phase].bind(source);
+    if (phase === 'discover') source.discover = async () => { controller.abort(); return { items: [], nextCursor: null, checkpoint: 'interrupted' }; };
+    else source.read = async () => { controller.abort(); return ticket('1'); };
+    try {
+      const paused = await runDownload({ root, config, source, mode: 'start', signal: controller.signal });
+      assert.equal(paused.status, 'paused'); assert.equal(paused.failed, 0); assert.equal(paused.downloaded, 0);
+      assert.equal(readDownloadState(root, config).checkpoint, undefined);
+      assert.equal(envelopes(root).length, 0);
+      if (phase === 'discover') source.discover = original as SyncSource['discover'];
+      else source.read = original as SyncSource['read'];
+      assert.equal((await runDownload({ root, config, source, mode: 'resume' })).status, 'complete');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
 });
 test('abort during a read preserves already completed work and retries the interrupted ticket', async () => {
   const root = directory(); const source = new Source([ticket('1'), ticket('2')]); const controller = new AbortController();
@@ -312,6 +498,68 @@ for (const prior of [false, true]) for (const outputWritten of [false, true]) {
   });
 }
 
+test('start recovers an interrupted write before fresh discovery and preserves converted output', async () => {
+  for (const outputWritten of [false, true]) {
+    const root = directory(); const source = new Source([ticket('1')]);
+    try {
+      await runDownload({ root, config, source, mode: 'start' });
+      const changed: NormalizedTicket = { ...ticket('1'), title: { state: 'available', value: 'Updated after interruption' } };
+      const envelope = stageWrite(root, changed, outputWritten);
+      if (outputWritten) markConverted(root, envelope);
+      const path = ticketPath(root, config, envelope.id); const before = readFileSync(path, 'utf8');
+      source.tickets = [changed]; source.reads = []; source.requests = [];
+      const result = await runDownload({ root, config, source, mode: 'start' });
+      assert.equal(result.status, 'complete'); assert.equal(result.downloaded, 1);
+      assert.deepEqual(source.reads, ['1']); assert.equal(source.requests.length, 1);
+      assert.equal(readDownloadState(root, config).write, undefined);
+      assert.equal(readDownloadState(root, config).checkpoint, 'checkpoint-1');
+      if (outputWritten) {
+        assert.equal(result.unchanged, 1); assert.equal(readFileSync(path, 'utf8'), before);
+        assert.equal(readEnvelope(path).conversion.status, 'converted');
+      } else assert.equal(readEnvelope(path).conversion.status, 'awaiting-conversion');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+test('progress avoids rereading every saved JSON for every unchanged ticket', async t => {
+  const root = directory(); const source = new Source(Array.from({ length: 12 }, (_, index) => ticket(String(index + 1))));
+  try {
+    await runDownload({ root, config, source, mode: 'start' });
+    const files = source.tickets.map(ticket => fs.statSync(ticketPath(root, config, ticketId(ticket.identity))));
+    let reads = 0; const original = fs.readFileSync;
+    const mocked = t.mock.method(fs, 'readFileSync', (...args: Parameters<typeof fs.readFileSync>) => {
+      if (typeof args[0] === 'number') {
+        const stat = fs.fstatSync(args[0]);
+        if (files.some(file => stat.ino === file.ino && stat.dev === file.dev)) reads++;
+      }
+      return original(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const result = await runDownload({ root, config, source, mode: 'start', onProgress: () => {} });
+      assert.equal(result.unchanged, source.tickets.length);
+      assert.ok(reads <= source.tickets.length * 4, `Expected linear JSON reads, got ${reads}`);
+    } finally { mocked.mock.restore(); syncBuiltinESMExports(); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('cached progress still rejects a concurrent edit before advancing the checkpoint', async () => {
+  const root = directory(); const source = new Source([ticket('1'), ticket('2')]);
+  try {
+    await runDownload({ root, config, source, mode: 'start' });
+    const path = ticketPath(root, config, ticketId(ticket('1').identity));
+    const original = source.read.bind(source);
+    source.read = async identity => {
+      if (identity.immutableId === '2') writeFileSync(path, '{changed');
+      return original(identity);
+    };
+    source.pages = [{ items: source.tickets.map(ticket => ({ identity: ticket.identity })), nextCursor: null, checkpoint: 'uncommitted' }];
+    await assert.rejects(runDownload({ root, config, source, mode: 'start' }));
+    assert.equal(readDownloadState(root, config).checkpoint, 'checkpoint-1');
+    assert.equal(readFileSync(path, 'utf8'), '{changed');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('journal recovery never adopts a modified output file', async () => {
   const root = directory(); const source = new Source([ticket('1')]);
   try {
@@ -461,4 +709,24 @@ test('journal recovery syncs the output directory before acknowledging a failed 
   } finally {
     mocked.mock.restore(); syncBuiltinESMExports(); rmSync(root, { recursive: true, force: true });
   }
+});
+
+for (const retry of ['start', 'resume'] as const) test(`failed fresh discovery preserves prior failed tickets for ${retry}`, async () => {
+  const root = directory(); const source = new Source([ticket('1'), ticket('2')], undefined, new Set(['2']));
+  try {
+    const initial = await runDownload({ root, config, source, mode: 'start' });
+    assert.equal(initial.downloaded, 1); assert.equal(initial.failed, 1);
+    const path = ticketPath(root, config, ticketId(ticket('1').identity)); const before = readFileSync(path, 'utf8');
+    const discover = source.discover.bind(source);
+    source.discover = async () => { throw new Error('private discovery failure'); };
+    const interrupted = await runDownload({ root, config, source, mode: 'start' });
+    assert.equal(interrupted.status, 'incomplete'); assert.equal(interrupted.retryPending, 1);
+    assert.deepEqual(readDownloadState(root, config).scan?.previousPending?.map(item => item.identity.immutableId), ['2']);
+    assert.equal(readDownloadState(root, config).checkpoint, undefined);
+    source.discover = discover; source.fail.clear(); source.reads = [];
+    const completed = await runDownload({ root, config, source, mode: retry });
+    assert.equal(completed.status, 'complete'); assert.equal(completed.downloaded, 1); assert.equal(completed.unchanged, 1);
+    assert.equal(completed.failed, 0); assert.equal(completed.retryPending, 0); assert.equal(completed.discovered, 2);
+    assert.deepEqual([...source.reads].sort(), ['1', '2']); assert.equal(readFileSync(path, 'utf8'), before);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

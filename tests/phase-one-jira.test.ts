@@ -4,9 +4,9 @@ import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createConfig, initialize } from '../src/config/index.js';
-import { JiraConnector } from '../src/connectors/jira/connector.js';
-import { JiraSyncSource } from '../src/connectors/jira/sync-source.js';
-import type { JiraRequest, JiraResponse } from '../src/connectors/jira/transport.js';
+import { JiraConnector } from 'contextory-jira/jira/connector.js';
+import { JiraSyncSource } from 'contextory-jira/jira/sync-source.js';
+import type { JiraRequest, JiraResponse } from 'contextory-jira/jira/transport.js';
 import { conceptPath } from '../src/export/okf.js';
 import { runSync } from '../src/sync/index.js';
 

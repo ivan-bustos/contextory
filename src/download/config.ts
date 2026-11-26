@@ -9,16 +9,17 @@ import { assertConfigSchema, SchemaValidationError } from '../schema/validation.
 export interface DownloadConfig {
   readonly schemaVersion: 2;
   readonly provider: {
-    readonly name: 'jira-cloud' | 'storyboard-fixture';
+    readonly name: 'jira-cloud' | 'storyboard-fixture' | 'github';
     readonly instance: string;
     readonly siteUrl?: string;
-    readonly scope: { readonly kind: 'project' | 'jql'; readonly value: string };
+    readonly scope: { readonly kind: 'project' | 'jql' | 'repository'; readonly value: string };
     readonly credentialReference?: string;
     readonly acceptanceCriteriaField?: string;
   };
   readonly downloadDirectory: string;
   readonly limits: { readonly pageSize: number; readonly maxTickets: number; readonly maxDurationSeconds: number };
 }
+const padded = (value: string): boolean => value.trim() !== value;
 function object(value: unknown, keys: readonly string[]): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype || Object.keys(value).some(key => !keys.includes(key))) throw new ConfigError('Download configuration contains unsupported fields. Credentials must stay in the environment.');
   return value as Record<string, unknown>;
@@ -26,6 +27,7 @@ function object(value: unknown, keys: readonly string[]): Record<string, unknown
 /** Reuse connector validation internally; downloading does not create conversion output. */
 export function downloadAdapterConfig(config: DownloadConfig): ContextoryConfig {
   const p = config.provider;
+  if (p.name === 'github') throw new ConfigError('GitHub uses its own connector configuration.');
   return createConfig({ connector: p.name, instance: p.instance,
     ...(p.siteUrl === undefined ? {} : { siteUrl: p.siteUrl }),
     ...(p.scope.kind === 'project' ? { project: p.scope.value } : { jql: p.scope.value }),
@@ -44,7 +46,7 @@ export function validateDownloadConfig(input: unknown): DownloadConfig {
   if (value.schemaVersion !== 2) throw new ConfigError('Download configuration requires schemaVersion 2.');
   const provider = object(value.provider, ['name', 'instance', 'siteUrl', 'scope', 'credentialReference', 'acceptanceCriteriaField']);
   const scope = object(provider.scope, ['kind', 'value']);
-  if (scope.kind !== 'project' && scope.kind !== 'jql') throw new ConfigError('Choose a project or JQL provider scope.');
+  if (scope.kind !== 'project' && scope.kind !== 'jql' && scope.kind !== 'repository') throw new ConfigError('Choose a project or JQL provider scope.');
   if (typeof scope.value !== 'string' || !scope.value) throw new ConfigError('A provider scope value is required.');
   let downloadDirectory: string;
   try { downloadDirectory = validateRelativePath(value.downloadDirectory); }
@@ -59,7 +61,9 @@ export function validateDownloadConfig(input: unknown): DownloadConfig {
   }
   const config = { schemaVersion: 2, provider: { ...provider, scope: { ...scope } }, downloadDirectory,
     limits: { pageSize: limits.pageSize ?? 50, maxTickets: limits.maxTickets ?? 10_000_000, maxDurationSeconds: limits.maxDurationSeconds ?? 604800 } } as DownloadConfig;
-  downloadAdapterConfig(config);
+  if (config.provider.name === 'github') {
+    if (padded(config.provider.instance)) throw new ConfigError('GitHub instance must be a nonblank identifier without surrounding whitespace.');
+  } else downloadAdapterConfig(config);
   return config;
 }
 /** Read safely and bounded; validation never writes or falls back on invalid input. */

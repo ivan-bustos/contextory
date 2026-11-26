@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import type { Stats } from 'node:fs';
 import { dirname, join, parse, relative, resolve, sep } from 'node:path';
-import { validateConfig } from '../config/index.js';
+import { validateConfig, validateRelativePath } from '../config/index.js';
 import type { ContextoryConfig } from '../config/index.js';
 import { assertSourceIdentity, sourceIdentityKey } from '../core/model.js';
 import type { SourceIdentity } from '../core/model.js';
@@ -34,15 +34,18 @@ export interface DurableExportReceipt {
   readonly records: readonly ExportedRecord[];
 }
 export type OutputFaultPoint = 'before-stage' | 'after-stage' | 'before-journal' | 'after-journal' | 'before-prepare' | 'after-prepare' | 'before-replace' | 'after-replace' | 'before-manifest' | 'after-manifest' | 'before-cleanup' | 'after-cleanup';
-export interface OutputWriterOptions {
+interface BaseOutputWriterOptions {
   readonly root: string;
-  readonly config: ContextoryConfig;
   readonly lease: OutputLease;
-  /** Separate offline skill journals from the legacy sync exporter. */
-  readonly namespace?: 'conversion-v1';
   /** Test-only failure boundary. Exceptions deliberately leave recovery data in place. */
   readonly fault?: (point: OutputFaultPoint, path?: string) => void;
 }
+/** The converter only needs output paths; it has no source adapter configuration. */
+type OutputLayout = Pick<ContextoryConfig['output'], 'generated' | 'notes'>;
+export type OutputWriterOptions = BaseOutputWriterOptions & (
+  | { readonly config: ContextoryConfig; readonly namespace?: never }
+  | { readonly layout: OutputLayout; readonly namespace: 'conversion-v1' }
+);
 export interface OutputWriteOptions {
   readonly records: readonly ExportedRecord[];
   readonly exportedAt: string;
@@ -256,22 +259,25 @@ export function readOutputInventory(options: { readonly root: string; readonly c
 /** Local, single-writer transaction engine. A state-store lease is mandatory. */
 export class RecoverableOutputWriter {
   readonly root: string;
-  readonly config: ContextoryConfig;
+  private readonly layout: OutputLayout;
   private readonly runtime: string;
   private readonly output: string;
   private readonly lease: OutputLease;
   private readonly fault: ((point: OutputFaultPoint, path?: string) => void) | undefined;
   constructor(options: OutputWriterOptions) {
-    this.root = resolve(options.root); this.config = validateConfig(options.config); this.lease = options.lease; this.fault = options.fault;
-    this.output = join(this.root, this.config.output.generated); this.runtime = join(this.root, `.contextory/${options.namespace ?? 'state'}/output`);
+    this.root = resolve(options.root); this.lease = options.lease; this.fault = options.fault;
+    this.layout = 'layout' in options
+      ? { generated: validateRelativePath(options.layout.generated), notes: validateRelativePath(options.layout.notes) }
+      : validateConfig(options.config).output;
+    this.output = join(this.root, this.layout.generated); this.runtime = join(this.root, `.contextory/${options.namespace ?? 'state'}/output`);
     this.guard();
   }
   private guard(): void {
     this.lease.assertActive();
-    if (this.lease.root !== this.root || this.lease.generated !== this.config.output.generated) outputFailure('invalid-lease', 'The active state lease belongs to a different output.');
-    const generated = portablePathKey(this.config.output.generated); const notes = portablePathKey(this.config.output.notes);
+    if (this.lease.root !== this.root || this.lease.generated !== this.layout.generated) outputFailure('invalid-lease', 'The active state lease belongs to a different output.');
+    const generated = portablePathKey(this.layout.generated); const notes = portablePathKey(this.layout.notes);
     if (generated === notes || generated.startsWith(`${notes}/`) || notes.startsWith(`${generated}/`)) outputFailure('unsafe-path', 'Generated output and human notes overlap after Unicode normalization.');
-    for (const path of [this.root, this.output, join(this.root, this.config.output.notes), join(this.root, '.contextory/state')]) {
+    for (const path of [this.root, this.output, join(this.root, this.layout.notes), join(this.root, '.contextory/state')]) {
       safePath(path, 'directory'); if (!stat(path)?.isDirectory()) outputFailure('missing-layout', 'Initialize the selected configuration layout before exporting.');
     }
     safePath(this.runtime, 'directory');
@@ -289,7 +295,7 @@ export class RecoverableOutputWriter {
   inventory(): OutputInventory {
     return this.protected(() => {
       this.guard();
-      const result = inspectOutputInventory(this.root, this.config.output.generated, this.runtime);
+      const result = inspectOutputInventory(this.root, this.layout.generated, this.runtime);
       if (result.state === 'in-progress') outputFailure('recovery-required', 'Recover the pending output transaction before inspecting its final inventory.');
       this.guard();
       return result;
@@ -302,7 +308,7 @@ export class RecoverableOutputWriter {
       if (json(join(this.runtime, 'pending.json')) !== undefined) outputFailure('recovery-required', 'Recover pending output before preserving published content.');
       const stored = json(join(this.runtime, 'manifest.json'));
       if (stored === undefined) outputFailure('invalid-state', 'Published content cannot be preserved without its verified manifest.');
-      const previous = manifest(stored, this.config.output.generated);
+      const previous = manifest(stored, this.layout.generated);
       const entries: Array<[string, string]> = [];
       for (const path of paths) {
         if (!Object.hasOwn(previous.files, path)) outputFailure('invalid-state', 'Published content is not owned by the output manifest.');
@@ -321,12 +327,12 @@ export class RecoverableOutputWriter {
       validatePaths(Object.keys(bundle));
       const files: Record<string, string> = Object.create(null) as Record<string, string>;
       for (const path of Object.keys(bundle).sort()) { assertSafeOutputContent(bundle[path]!, path); files[path] = digest(bundle[path]!); safePath(join(this.output, path), 'file'); }
-      const exported = records(options.records, this.config.output.generated, files);
+      const exported = records(options.records, this.layout.generated, files);
       const transactionId = options.transactionId ?? randomUUID();
       if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,80}$/u.test(transactionId)) outputFailure('invalid-input', 'Transaction IDs must be bounded safe identifiers.');
       if (json(join(this.runtime, 'pending.json')) !== undefined) outputFailure('recovery-required', 'An interrupted output transaction must be recovered before starting another bundle.');
       const stored = json(join(this.runtime, 'manifest.json'));
-      const previous = stored === undefined ? undefined : manifest(stored, this.config.output.generated);
+      const previous = stored === undefined ? undefined : manifest(stored, this.layout.generated);
       // A partial retrieval is not evidence of deletion. Reconciliation is a separate operation.
       for (const [path, hash] of Object.entries(previous?.files ?? {})) if (!Object.hasOwn(files, path)) files[path] = hash;
       const changes: Change[] = []; const conflicts: string[] = [];
@@ -339,8 +345,8 @@ export class RecoverableOutputWriter {
         if (before !== after) changes.push({ path, before, after, stage: after === null ? null : `${digest(path)}.new` });
       }
       if (conflicts.length) return { status: 'conflict', conflicts };
-      const data: Journal = { schemaVersion: 1, generated: this.config.output.generated, transactionId, exportedAt: options.exportedAt, records: exported,
-        manifest: { schemaVersion: 1, generated: this.config.output.generated, outputHash: bundleDigest(files), files }, changes };
+      const data: Journal = { schemaVersion: 1, generated: this.layout.generated, transactionId, exportedAt: options.exportedAt, records: exported,
+        manifest: { schemaVersion: 1, generated: this.layout.generated, outputHash: bundleDigest(files), files }, changes };
       if (previous && changes.length === 0) {
         this.lease.prepareExport(exported); return { status: 'unchanged', receipt: makeReceipt(this.root, data), conflicts: [] };
       }
@@ -364,7 +370,7 @@ export class RecoverableOutputWriter {
     return this.protected(() => {
       this.guard(); const pending = json(join(this.runtime, 'pending.json'));
       if (pending === undefined) return undefined;
-      return this.apply(journal(pending, this.config.output.generated));
+      return this.apply(journal(pending, this.layout.generated));
     });
   }
   private apply(data: Journal): OutputResult {
@@ -398,7 +404,7 @@ export class RecoverableOutputWriter {
       }
       this.hit('after-replace', change.path);
     }
-    if (!verifyFiles(this.root, this.config.output.generated, data.manifest)) outputFailure('concurrent-change', 'Output changed before its completion checkpoint.');
+    if (!verifyFiles(this.root, this.layout.generated, data.manifest)) outputFailure('concurrent-change', 'Output changed before its completion checkpoint.');
     this.hit('before-manifest'); atomicFile(join(this.runtime, 'manifest.json'), `${JSON.stringify(data.manifest)}\n`); this.hit('after-manifest');
     this.hit('before-cleanup');
     // Only delete the exact private journal and stage filenames owned by this transaction.
@@ -407,7 +413,7 @@ export class RecoverableOutputWriter {
       if (content !== undefined) { if (digest(content) !== change.after) outputFailure('invalid-state', 'Unexpected staging content was preserved.'); unlinkSync(path); }
     }
     if (stat(stageDirectory)) { syncDirectory(stageDirectory); if (readdirSync(stageDirectory).length === 0) rmdirSync(stageDirectory); }
-    const pending = journal(json(join(this.runtime, 'pending.json')), this.config.output.generated);
+    const pending = journal(json(join(this.runtime, 'pending.json')), this.layout.generated);
     if (pending.transactionId !== data.transactionId || pending.manifest.outputHash !== data.manifest.outputHash) outputFailure('concurrent-change', 'The output journal changed during completion.');
     safePath(join(this.runtime, 'pending.json'), 'file'); unlinkSync(join(this.runtime, 'pending.json')); syncDirectory(this.runtime);
     this.hit('after-cleanup');

@@ -1,14 +1,41 @@
-# Convert downloaded knowledge
+# Turn downloaded JSON into OKF
 
-The Contextory CLI downloads JSON. The separate `/contextory` skill turns it into
-connected OKF files without contacting Jira.
+The `/contextory` skill reads the verified local download queue and writes
+connected OKF 0.2 files. It does not connect to the source or load a connector.
+GitHub and Jira use the same conversion path. Keep the workspace's
+`contextory.config.json`, download directory, and matching private
+`.contextory/` checkpoint together. Do not edit or copy loose JSON into the queue.
 
-Copy `skills/contextory` into your harness's skills directory. Claude Code uses
-`.claude/skills/contextory`; compatible Codex setups use `.agents/skills/contextory`.
-Slash command registration depends on the harness. If it does not automatically
-register `/contextory`, configure that alias with its skill loader or explicitly
-load `SKILL.md`. Keep the complete skill directory and an installed/built Contextory
-package available; copied skills pass that package directory as `--runtime`.
+## Run in Claude Code
+
+Use a checkout of Contextory that includes this skill. With Node.js 24 or later,
+build the helper once in that checkout:
+
+```bash
+npm ci --ignore-scripts
+npm run build
+```
+
+Then open the workspace where you already downloaded the JSON. For example,
+if the workspace and Contextory checkout are sibling folders:
+
+```bash
+mkdir -p .claude/skills
+cp -R ../contextory/skills/contextory .claude/skills/
+env -u CONTEXTORY_GITHUB_TOKEN -u CONTEXTORY_JIRA_API_TOKEN -u CONTEXTORY_JIRA_EMAIL claude
+```
+
+Inside Claude Code, type:
+
+```text
+/contextory 3 items per iteration, 1 iteration. Use ../contextory as the built runtime.
+```
+
+The skill resolves the checkout to an absolute path for the helper. This first
+run processes up to three downloaded items. No new import or reinstallation is
+needed to convert. Do not let the downloader run at the same time.
+
+## What to expect
 
 Invoke `/contextory`. It asks for:
 - Items per iteration.
@@ -24,12 +51,13 @@ The helper validates written OKF and links, records converted status durably, an
 then removes the exact downloaded JSON from the queue. An exact source copy remains
 under private `.contextory` state for crash recovery and later relinking. Unchanged
 source stays converted in CLI counts; updated source becomes pending again. Do not
-delete checkpoints or recovery copies. Download writes and each conversion batch cannot overlap; state is rechecked
-between batches, when interruption requests are handled.
+delete checkpoints or recovery copies. Download writes and conversion cannot
+overlap. State is rechecked between batches.
 Hand-edited generated files are preserved and block replacement; keep notes separate.
 
-The helper is separate from the CLI's three commands. For an already-built checkout,
-the skill runs this from the project containing `contextory.config.json`:
+## Run without Claude Code
+
+From the workspace, call the same local helper directly:
 
 ```sh
 node /path/to/contextory/skills/contextory/scripts/run.mjs --runtime /path/to/contextory --items-per-iteration 10 --iterations 3
@@ -38,5 +66,5 @@ node /path/to/contextory/skills/contextory/scripts/run.mjs --runtime /path/to/co
 These values are examples. The helper prints per-iteration progress to stderr and
 a final JSON count to stdout. Exit codes: 0 queue empty, 3 limit/interruption with
 work remaining, 2 blocked. Retry the same request after resolving a blocker; never
-manually mark or delete inputs. The helper makes no network calls and needs no Jira
+manually mark or delete inputs. The helper makes no network calls and needs no source
 credentials. Your harness's model/data policy still applies when it reads content.

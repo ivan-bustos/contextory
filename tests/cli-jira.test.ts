@@ -2,11 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { join } from 'node:path';
 
-const executable = process.env.CONTEXTORY_TEST_CLI ?? resolve('dist/cli/main.js');
-const { run } = await import(pathToFileURL(executable).href) as typeof import('../src/cli/main.js');
+import { run } from './cli-fixture.js';
 const config = { schemaVersion: 2, provider: { name: 'jira-cloud', instance: 'cloud', siteUrl: 'https://tenant.atlassian.net', scope: { kind: 'jql', value: 'project = DEMO ORDER BY created DESC' } }, downloadDirectory: 'downloads', limits: { pageSize: 1, maxTickets: 1 } };
 const environment = { WORK_EMAIL: 'synthetic@example.invalid', WORK_API_TOKEN: 'synthetic-token-not-real' };
 const defaultEnvironment = { CONTEXTORY_JIRA_EMAIL: environment.WORK_EMAIL, CONTEXTORY_JIRA_API_TOKEN: environment.WORK_API_TOKEN };

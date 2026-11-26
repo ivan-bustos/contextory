@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { FixtureConnector } from '../src/connectors/fixture.js';
 import type { FixtureOptions, FixtureTicket } from '../src/connectors/fixture.js';
-import { JiraConnector } from '../src/connectors/jira/connector.js';
-import type { JiraRequest, JiraResponse } from '../src/connectors/jira/transport.js';
+import { JiraConnector } from 'contextory-jira/jira/connector.js';
+import type { JiraRequest, JiraResponse } from 'contextory-jira/jira/transport.js';
 import type { ConnectorConformanceFixture } from './connector-conformance.js';
 
 const observedAt = '2026-10-08T14:00:00Z';

@@ -4,9 +4,8 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
-const executable = process.env.CONTEXTORY_TEST_CLI ?? resolve('dist/cli/main.js');
-const { run } = await import(pathToFileURL(executable).href) as typeof import('../src/cli/main.js');
+const executable = resolve('dist-tests/tests/fixture-cli-entry.js');
+import { run } from './cli-fixture.js';
 const fixture = { schemaVersion: 2, provider: { name: 'storyboard-fixture', instance: 'private-fixture', scope: { kind: 'project', value: 'demo' } }, downloadDirectory: 'downloads', limits: { maxTickets: 1 } };
 const directory = () => realpathSync(mkdtempSync(join(tmpdir(), 'contextory-cli-progress-')));
 
@@ -37,7 +36,7 @@ test('authentication progress arrives before a pending network request completes
   } finally { release(); if (pending) await pending; rmSync(root, { recursive: true, force: true }); }
 });
 
-test('distributed executable writes progress to stderr and only final JSON to stdout', () => {
+test('fixture CLI entry writes progress to stderr and only final JSON to stdout', () => {
   const root = directory();
   try {
     writeFileSync(join(root, 'contextory.config.json'), JSON.stringify(fixture));

@@ -1,5 +1,6 @@
 ---
 name: contextory
+disable-model-invocation: true
 description: Convert downloaded Contextory JSON into connected OKF files offline in a user-bounded loop. Use when the user invokes /contextory or asks to convert downloaded knowledge. Compatible with Codex, Claude Code and OpenAI-compatible harnesses with local file and shell tools.
 ---
 
@@ -21,9 +22,9 @@ until both values are supplied. One ticket with its comments is one item.
 
 ## Keep the work offline
 
-Only the Contextory CLI downloads from Jira. This skill must never connect to Jira,
-invoke `start` or `resume`, load credentials or environment secrets, call provider
-MCP tools, fetch ticket URLs or attachment content, or call a separate model API.
+The downloader and its connector fetch source data. This skill must not call source providers,
+invoke `start` or `resume`, read credentials, fetch source URLs or attachments, or
+call a separate model API. It uses existing local JSON and its download checkpoint.
 Use only the user's authorized harness/model and local filesystem/shell tools.
 The harness's model may run remotely; do not claim that local file conversion makes
 model inference local. Do not upload source data or install dependencies implicitly.
@@ -35,9 +36,11 @@ relationships, decisions, completeness or human verification.
 
 ## Run the bounded loop
 
-1. Work in the project containing `contextory.config.json`. Read its configured
-   `downloadDirectory`. Use only schema-version 2 downloads from that project;
-   arbitrary JSON and legacy envelopes are not silently imported.
+1. Work in the workspace containing `contextory.config.json`, the downloaded
+   schema-version 2 JSON, and its matching private `.contextory/` checkpoint. The
+   helper reads the configured location and validates the checkpoint locally.
+   Do not read individual tickets into the conversation to run the converter.
+   Arbitrary JSON or JSON copied without its matching state is not accepted.
 2. Locate this skill's `scripts/run.mjs` and the user's already installed or built
    Contextory package. When copied separately, pass `--runtime` with that package's
    absolute directory. Never run an older removed `inbox` command or download a
@@ -98,5 +101,5 @@ directory. A copied skill still needs the installed/built Contextory runtime pas
 as above. Slash-command registration is host-specific: if a harness does not map
 `/contextory` to skill names, register that alias using its supported skill loader,
 or explicitly load this `SKILL.md`; do not claim the alias works until verified.
-No Jira plugin or key is required by this skill. Other OpenAI-compatible harnesses
+No source connector or access token is required by this skill. Other OpenAI-compatible harnesses
 can load the same instructions and expose only authorized local file/shell tools.

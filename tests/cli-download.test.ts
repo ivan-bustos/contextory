@@ -2,10 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
-const executable = process.env.CONTEXTORY_TEST_CLI ?? resolve('dist/cli/main.js');
-const { run } = await import(pathToFileURL(executable).href) as typeof import('../src/cli/main.js');
+import { join } from 'node:path';
+import { run } from './cli-fixture.js';
 const fixture = { schemaVersion: 2, provider: { name: 'storyboard-fixture', instance: 'synthetic-team', scope: { kind: 'project', value: 'demo' } }, downloadDirectory: 'tickets' };
 const jira = { schemaVersion: 2, provider: { name: 'jira-cloud', instance: 'cloud', siteUrl: 'https://tenant.atlassian.net', scope: { kind: 'jql', value: 'project = NSA ORDER BY created DESC' } }, downloadDirectory: 'downloads/jira' };
 const environment = { CONTEXTORY_JIRA_EMAIL: 'synthetic@example.invalid', CONTEXTORY_JIRA_API_TOKEN: 'synthetic-token-not-real' };
@@ -124,7 +122,7 @@ test('Jira download timestamps, changed content and conversion status survive re
     t.mock.timers.setTime(new Date('2026-11-09T12:01:00Z').getTime());
     const repeat = await invoke(); assert.equal(repeat.downloaded, 0); assert.equal(repeat.pending, 0);
     assert.equal(readFileSync(item.path, 'utf8'), convertedBytes);
-    assert.ok(searches.some(query => query.includes('updated >=')));
+    assert.ok(searches.some(query => query.includes('updated >=')), 'completed baselines use bulk incremental discovery');
     title = 'Updated task'; updated = '2026-11-09T12:01:30Z';
     t.mock.timers.setTime(new Date('2026-11-09T12:02:00Z').getTime());
     assert.equal((await invoke()).downloaded, 1);
@@ -158,5 +156,65 @@ test('Ctrl-C during authentication reports interruption without creating downloa
     } });
     assert.equal(result.code, 3); assert.deepEqual(JSON.parse(result.stdout), { status: 'paused', reason: 'interrupted' });
     assert.equal(result.stderr, ''); assert.deepEqual(files(root), before);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('verbose identifies failed tickets safely, fresh start rechecks successes, and resume retries only unfinished work', async () => {
+  const root = directory(); writeFileSync(join(root, 'contextory.config.json'), JSON.stringify(jira));
+  const secret = 'private-response-token-must-not-appear';
+  const denied = new Set(['2']); const missing = new Set(['3']);
+  const reads: string[] = []; let discoveries = 0;
+  const mockFetch: typeof fetch = async input => {
+    const url = new URL(String(input));
+    if (url.pathname === '/_edge/tenant_info') return Response.json({ cloudId: 'cloud' });
+    if (url.pathname.endsWith('/serverInfo')) return Response.json({ baseUrl: jira.provider.siteUrl });
+    if (url.pathname.endsWith('/myself')) return Response.json({ accountId: secret });
+    if (url.pathname.endsWith('/search/jql')) {
+      discoveries++;
+      return Response.json({ issues: ['1', '2', '3'].map(id => ({ id, key: `NSA-${id}`, fields: { updated: '2026-11-09T10:00:00Z' } })), isLast: true });
+    }
+    const match = /\/issue\/([123])(?:\/comment)?$/u.exec(url.pathname); assert.ok(match);
+    const id = match[1]!;
+    if (url.pathname.endsWith('/comment')) {
+      if (denied.has(id)) return new Response(secret, { status: 403 });
+      return Response.json({ startAt: 0, total: 1, comments: [{ id: '900', body: 'Retained comment.', created: '2026-11-09T09:00:00Z' }] });
+    }
+    if (url.searchParams.get('fields')?.includes('parent')) return Response.json({ id, fields: { parent: null, subtasks: [], issuelinks: [] } });
+    reads.push(id);
+    if (missing.has(id)) return new Response(secret, { status: 404 });
+    return Response.json({ id, key: `NSA-${id}`, fields: { summary: `Task ${id}`, description: 'Synthetic description.',
+      created: '2026-11-09T09:00:00Z', updated: '2026-11-09T10:00:00Z', status: { id: '1', name: 'Open' }, attachment: [] } });
+  };
+  const invoke = (args: string[]) => run(args, root, { environment, fetch: mockFetch });
+  try {
+    const first = await invoke(['start', '--verbose', '--json']);
+    assert.equal(first.code, 3, first.stderr);
+    assert.deepEqual([JSON.parse(first.stdout).downloaded, JSON.parse(first.stdout).failed, JSON.parse(first.stdout).retryPending], [1, 2, 2]);
+    assert.match(first.stderr, /reading comments/u); assert.match(first.stderr, /NSA-2/u);
+    assert.match(first.stderr, /jira-permission/u); assert.match(first.stderr, /jira-not-found-or-inaccessible/u);
+    assert.match(first.stderr, /contextory resume --verbose/u);
+    const saved = envelopes(root, jira.downloadDirectory)[0]!;
+    saved.value.conversion.status = 'converted'; writeFileSync(saved.path, `${JSON.stringify(saved.value)}\n`);
+    const savedBytes = readFileSync(saved.path, 'utf8');
+    missing.clear(); reads.length = 0;
+    const second = await invoke(['start', '--json']);
+    assert.equal(second.code, 3, second.stderr);
+    const result = JSON.parse(second.stdout);
+    assert.deepEqual([result.downloaded, result.unchanged, result.failed, result.retryPending, result.pending], [1, 1, 1, 1, 1]);
+    assert.equal(discoveries, 2); assert.deepEqual([...reads].sort(), ['1', '2', '3']);
+    assert.equal(readFileSync(saved.path, 'utf8'), savedBytes);
+    assert.match(second.stderr, /jira-permission/u, 'ordinary runs must explain individual failures too');
+    assert.doesNotMatch(second.stderr, /Download: reading ticket/u);
+    denied.clear(); reads.length = 0;
+    const resumed = await invoke(['resume', '--json', '--verbose']);
+    assert.equal(resumed.code, 0, resumed.stderr);
+    assert.deepEqual(reads, ['2']); assert.equal(discoveries, 2);
+    assert.equal(JSON.parse(resumed.stdout).retryPending, 0);
+    assert.equal(readFileSync(saved.path, 'utf8'), savedBytes);
+    for (const output of [first, second, resumed]) {
+      assert.doesNotMatch(output.stdout + output.stderr, /private-response-token|synthetic-token-not-real|synthetic@example|project = NSA|api\.atlassian\.com/u);
+    }
+    const noOp = await run(['resume', '--verbose', '--json'], root, offline);
+    assert.equal(noOp.code, 0); assert.match(noOp.stderr, /No unfinished scan/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

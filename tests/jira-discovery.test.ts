@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { JiraConnector } from '../src/connectors/jira/connector.js';
-import type { JiraConnectorOptions } from '../src/connectors/jira/connector.js';
-import type { JiraRequest, JiraResponse } from '../src/connectors/jira/transport.js';
+import { JiraConnector } from 'contextory-jira/jira/connector.js';
+import type { JiraConnectorOptions } from 'contextory-jira/jira/connector.js';
+import type { JiraRequest, JiraResponse } from 'contextory-jira/jira/transport.js';
 import { collectPages } from '../src/connectors/contract.js';
 import { readScopeSnapshot } from '../src/connectors/read.js';
 const options = { instance: 'synthetic-cloud', siteUrl: 'https://fixture.atlassian.net', scope: { kind: 'jql' as const, value: 'project = TEST ORDER BY created ASC' }, now: () => '2026-10-08T14:00:00Z', retry: { maxAttempts: 1 } };

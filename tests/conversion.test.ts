@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import type { SyncSource } from '../src/sync/source.js';
-import { fixture, ticket } from './normalized-fixture.js';
+import type { NormalizedTicket } from '../src/core/model.js';
+import { createEvidence } from '../src/core/evidence.js';
 import { validateDownloadConfig } from '../src/download/config.js';
 import { runDownload, readDownloadStatus } from '../src/download/engine.js';
 import { convertedSourcePath, downloadDirectory, readDownloadState, ticketPath } from '../src/download/store.js';
@@ -16,12 +17,35 @@ import { conceptPath, parseConcept } from '../src/export/okf.js';
 import { RunLock } from '../src/state/files.js';
 
 const config = validateDownloadConfig({ schemaVersion: 2, downloadDirectory: 'downloads', provider: { name: 'jira-cloud', instance: 'sample-cloud', siteUrl: 'https://example.atlassian.net', scope: { kind: 'project', value: 'DEMO' } } });
-async function setup() {
+function ticket(id = '10001', provider = config.provider.name): NormalizedTicket {
+  const { ticket: sample } = JSON.parse(readFileSync('schemas/examples/downloaded-ticket.json', 'utf8')) as { ticket: NormalizedTicket };
+  const isGithub = provider === 'github';
+  const identity = { ...sample.identity, connector: provider, instance: isGithub ? 'sample-stories' : 'sample-cloud', immutableId: isGithub ? `10:${id}` : id };
+  const target = { ...identity, immutableId: isGithub ? (id === '10001' ? '10:10002' : '10:10001') : (id === '10001' ? '10002' : '10001') };
+  const sourceUrls = isGithub ? [{ url: `https://github.com/example/stories/issues/${id}` }] : sample.sourceUrls;
+  const description = { state: 'available' as const, value: { format: 'markdown' as const, text: 'Keep the imported requirement.' } };
+  const acceptanceCriteria = { state: 'available' as const, value: { format: 'markdown' as const, text: '- [ ] Conservar SVG.' } };
+  const sampleComment = 'items' in sample.comments ? sample.comments.items[0]! : assert.fail('Missing sample comment');
+  const comments = id === '10001' ? [{ ...sampleComment, ticket: identity, sourceUrls, evidence: createEvidence({
+    subject: { kind: 'comment', identity, immutableId: sampleComment.immutableId }, observedAt: sampleComment.evidence.observedAt,
+    sourceVersion: sampleComment.evidence.sourceVersion, content: sampleComment.body, sourceUrls,
+  }) }] : [];
+  const edge = 'items' in sample.relationships ? sample.relationships.items[0]! : assert.fail('Missing sample relationship');
+  return { ...sample, identity, sourceUrls, description, acceptanceCriteria,
+    title: { state: 'available', value: `Requirement ${id}` },
+    displayKey: { state: 'available', value: isGithub ? `#${id}` : `DEMO-${id}` },
+    comments: { state: 'complete', items: comments }, relationships: { state: 'complete', items: [{ ...edge, source: identity, target, sourceUrls }] },
+    evidence: createEvidence({ subject: { kind: 'ticket', identity }, observedAt: sample.evidence.observedAt,
+      sourceVersion: sample.evidence.sourceVersion, content: { description, acceptanceCriteria }, sourceUrls }),
+  };
+}
+const githubConfig = validateDownloadConfig({ schemaVersion: 2, downloadDirectory: 'knowledge', provider: { name: 'github', instance: 'sample-stories', scope: { kind: 'repository', value: 'example/stories' } } });
+async function setup(selected = config) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'contextory-conversion-')));
-  const tickets = fixture();
-  const source: SyncSource = { id: 'jira-cloud', instance: 'sample-cloud', discover: async () => ({ items: tickets.map(item => ({ identity: item.identity })), nextCursor: null, complete: true }), read: async identity => tickets.find(item => item.identity.immutableId === identity.immutableId)! };
-  await runDownload({ root, config, source, mode: 'start' });
-  return { root, tickets, source, options: { root, config, output: 'knowledge', itemsPerIteration: 1, iterations: 1 } };
+  const tickets = [ticket('10001', selected.provider.name), ticket('10002', selected.provider.name)];
+  const source: SyncSource = { id: selected.provider.name, instance: selected.provider.instance, discover: async () => ({ items: tickets.map(item => ({ identity: item.identity })), nextCursor: null, complete: true }), read: async identity => tickets.find(item => item.identity.immutableId === identity.immutableId)! };
+  await runDownload({ root, config: selected, source, mode: 'start' });
+  return { root, tickets, source, options: { root, config: selected, output: selected.provider.name === 'github' ? 'contextory-okf' : 'knowledge', itemsPerIteration: 1, iterations: 1 } };
 }
 function tree(directory: string): Record<string, string> {
   return Object.fromEntries(readdirSync(directory, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
@@ -145,11 +169,11 @@ test('offline helper requires both counts, uses no network and rejects extra fla
     assert.equal(result.status, 3, result.stderr); assert.equal(JSON.parse(result.stdout).converted, 1);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
-test('skill explicitly requests both limits and keeps /contextory separate from Jira CLI', () => {
+test('skill explicitly requests both limits and keeps /contextory separate from source connectors', () => {
   const skill = readFileSync('skills/contextory/SKILL.md', 'utf8');
   assert.match(skill, /name: contextory\n/); assert.match(skill, /`\/contextory`/);
   assert.match(skill, /How many items/); assert.match(skill, /How many loop iterations/);
-  assert.match(skill, /must never connect to Jira/); assert.match(skill, /Do not assume defaults/);
+  assert.match(skill, /must not call source providers/); assert.match(skill, /Do not assume defaults/);
 });
 
 test('SIGINT stops the helper before all requested iterations finish', { skip: process.platform === 'win32' }, async () => {
@@ -169,5 +193,36 @@ test('SIGINT stops the helper before all requested iterations finish', { skip: p
       assert.ok(result.iterations >= 1 && result.iterations < 12); assert.ok(result.remaining > 0);
       assert.equal(readDownloadStatus(root, config).pending, result.remaining);
     } finally { clearTimeout(timer); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('GitHub workspaces convert local queue JSON while a fresh download awaits retry', async () => {
+  const { root, tickets, source, options } = await setup(githubConfig);
+  try {
+    const initial = { ...source, read: async () => { throw new Error('synthetic read failure'); } };
+    assert.equal((await runDownload({ root, config: githubConfig, source: initial, mode: 'start' })).status, 'incomplete');
+    const discoveryOffline = { ...source, discover: async () => { throw new Error('synthetic discovery failure'); } };
+    assert.equal((await runDownload({ root, config: githubConfig, source: discoveryOffline, mode: 'start' })).status, 'incomplete');
+    assert.equal(readDownloadState(root, githubConfig).scan?.previousPending?.length, 2);
+    const checkpoint = join(downloadDirectory(root), 'state.json');
+    const before = readFileSync(checkpoint, 'utf8');
+    const originalDownloads = tree(join(root, 'knowledge'));
+    const moved = validateDownloadConfig({ ...githubConfig, downloadDirectory: 'other-knowledge' });
+    assert.throws(() => convertDownloads({ ...options, config: moved }), /differs from this configuration/);
+    assert.deepEqual(tree(join(root, 'knowledge')), originalDownloads);
+    assert.equal(existsSync(join(root, 'knowledge/generated')), false);
+    const converted = convertDownloads({ ...options, iterations: 2 });
+    assert.equal(converted.converted, 2);
+    assert.equal(readFileSync(checkpoint, 'utf8'), before);
+    const output = tree(join(root, 'contextory-okf/generated'));
+    parsePortablePack(output);
+    for (const ticket of tickets) {
+      const concept = parseConcept(output[conceptPath(ticket.identity)]!);
+      assert.match(concept.body, /Conservar SVG/u);
+      assert.match(concept.body, /https:\/\/github\.com\/example\/stories\/issues\//u);
+    }
+    assert.match(Object.values(output).join('\n'), /Preserve this original comment\./u);
+    assert.equal((await runDownload({ root, config: githubConfig, source, mode: 'start' })).unchanged, 2);
+    assert.equal(readDownloadStatus(root, githubConfig).pending, 0);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

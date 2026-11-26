@@ -3,7 +3,7 @@ import { dirname, join, resolve } from 'node:path';
 import { assertSafePath } from '../config/files.js';
 import { pathsOverlap, validateRelativePath } from '../config/schema.js';
 import { canonicalJson } from '../core/evidence.js';
-import { downloadAdapterConfig, downloadBinding } from '../download/config.js';
+import { downloadBinding } from '../download/config.js';
 import type { DownloadConfig } from '../download/config.js';
 import { convertedSourcePath, downloadDirectory, envelopeFingerprint, readDownloadState, readEnvelope, readTrackedEnvelope, ticketId, ticketPath, withDownloadLock } from '../download/store.js';
 import type { DownloadEnvelope } from '../download/store.js';
@@ -91,16 +91,16 @@ export function convertDownloads(options: ConversionOptions): ConversionResult {
       const committed = new Map(Object.entries(state.sources).map(([id, fingerprint]) => [id, readArchive(root, id, fingerprint)]));
       for (const id of committed.keys()) if (!current.has(id)) return fail();
       const pending = [...current.entries()].filter(([id, envelope]) => state.sources[id] !== envelopeFingerprint(envelope) || exists(ticketPath(root, options.config, id))).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
-      const config = { ...downloadAdapterConfig(options.config), output: { mode: 'knowledge-repository' as const, generated: `${output}/generated`, notes: `${output}/notes` } };
-      for (const path of [directory, join(root, '.contextory', 'state'), join(root, config.output.generated), join(root, config.output.notes)]) safeDirectory(path);
+      const layout = { generated: `${output}/generated`, notes: `${output}/notes` };
+      for (const path of [directory, join(root, '.contextory', 'state'), join(root, layout.generated), join(root, layout.notes)]) safeDirectory(path);
       // Binding is durable before a writer journal exists, including a first-run interruption.
       if (!exists(statePath)) durableReplace(statePath, `${canonicalJson(state)}\n`, 'checkpoint');
-      const outputLockPath = join(root, config.output.generated, '.contextory-run.lock');
+      const outputLockPath = join(root, layout.generated, '.contextory-run.lock');
       removeAbandonedLock(outputLockPath);
       const outputLock = new RunLock(outputLockPath);
-      const lease: OutputLease = { root, generated: config.output.generated, assertActive: () => { runLock.assertActive(); outputLock.assertActive(); }, prepareExport: () => { runLock.assertActive(); outputLock.assertActive(); } };
+      const lease: OutputLease = { root, generated: layout.generated, assertActive: () => { runLock.assertActive(); outputLock.assertActive(); }, prepareExport: () => { runLock.assertActive(); outputLock.assertActive(); } };
       try {
-        const writer = new RecoverableOutputWriter({ root, config, lease, namespace: 'conversion-v1', ...(options.outputFault ? { fault: options.outputFault } : {}) });
+        const writer = new RecoverableOutputWriter({ root, layout, lease, namespace: 'conversion-v1', ...(options.outputFault ? { fault: options.outputFault } : {}) });
         const recovered = writer.recover();
         if (recovered?.status === 'conflict') return fail();
         // Detect modifications even when the queue is empty. Never bless manually edited output.

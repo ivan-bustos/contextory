@@ -6,8 +6,12 @@ function object(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+export class NormalizedDataError extends Error {
+  constructor(path?: string) { super(`Invalid normalized source data${path === undefined ? '' : ` at ${path}`}.`); this.name = 'NormalizedDataError'; }
+}
+
 function require(condition: boolean, path: string): asserts condition {
-  if (!condition) throw new Error(`Invalid normalized source data at ${path}.`);
+  if (!condition) throw new NormalizedDataError(path);
 }
 
 const text = (value: unknown): value is string => typeof value === 'string';
@@ -62,7 +66,7 @@ const content: Check = value => object(value) && ['plain', 'markdown'].includes(
 const status: Check = value => object(value) && nonempty(value.id) && text(value.label)
   && (value.category === undefined || ['planned', 'active', 'done', 'cancelled', 'unknown'].includes(String(value.category)));
 
-export function assertNormalizedTicket(value: unknown): asserts value is NormalizedTicket {
+function validateNormalizedTicket(value: unknown): asserts value is NormalizedTicket {
   // Runtime boundary validation rejects nonportable metadata rather than coercing it.
   canonicalJson(value);
   require(object(value), 'ticket');
@@ -106,4 +110,13 @@ export function assertNormalizedTicket(value: unknown): asserts value is Normali
       && field(attachment.sizeBytes, size => typeof size === 'number' && Number.isSafeInteger(size) && size >= 0)
       && urls(attachment.sourceUrls) && object(attachment.vendorMetadata);
   }), 'attachments');
+}
+
+/** A content-free class marks validation failures without depending on error text. */
+export function assertNormalizedTicket(value: unknown): asserts value is NormalizedTicket {
+  try { validateNormalizedTicket(value); }
+  catch (error) {
+    if (error instanceof NormalizedDataError) throw error;
+    throw new NormalizedDataError();
+  }
 }
