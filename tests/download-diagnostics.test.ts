@@ -6,8 +6,6 @@ import { SchemaValidationError } from '../src/schema/validation.js';
 import { StateError } from '../src/state/schema.js';
 import { sourceFailure, SyncSourceError } from '../src/sync/source.js';
 import { diagnosticForCode, downloadDiagnostic } from '../src/download/diagnostics.js';
-import { createDownloadSource } from '../src/download/provider.js';
-import { validateDownloadConfig } from '../src/download/config.js';
 
 const secret = 'synthetic-private-token https://private.invalid/?cursor=private-cursor /private/path person@example.invalid';
 const noRead = (): never => { throw new Error('No accessor may be called'); };
@@ -96,19 +94,4 @@ test('safety diagnostics retain only fixed own reason and field values', () => {
     assert.deepEqual(downloadDiagnostic(error), diagnosticForCode('unsafe-content'));
   }
   assert.deepEqual(downloadDiagnostic({ name: 'OutputError', code: 'unsafe-content', reason: 'unsafe-link', field: 'comment' }), fallback);
-});
-
-test('Jira provider retains trusted authentication diagnostics instead of collapsing rejection reasons', async () => {
-  const config = validateDownloadConfig({ schemaVersion: 2, provider: { name: 'jira-cloud', instance: 'cloud', siteUrl: 'https://fixture.atlassian.net', scope: { kind: 'project', value: 'TEST' } }, downloadDirectory: 'downloads' });
-  for (const [status, code] of [[401, 'jira-authentication'], [403, 'jira-permission'], [429, 'jira-rate-limit'], [503, 'jira-unavailable']] as const) {
-    await assert.rejects(createDownloadSource(config, {
-      environment: { CONTEXTORY_JIRA_EMAIL: 'synthetic@example.invalid', CONTEXTORY_JIRA_API_TOKEN: 'synthetic-token' },
-      fetch: async input => String(input).endsWith('/_edge/tenant_info') ? Response.json({ cloudId: 'cloud' }) : new Response(secret, { status }),
-    }), error => {
-      assert.ok(error instanceof Error); assert.match(error.message, /Jira authentication failed/u);
-      assert.equal(downloadDiagnostic(error).code, code);
-      assert.doesNotMatch(JSON.stringify(downloadDiagnostic(error)), /synthetic-private|synthetic-token|synthetic@|private-cursor/u);
-      return true;
-    });
-  }
 });

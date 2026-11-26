@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { join, dirname, posix } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { normalizeJiraIssue } from '../src/connectors/jira/normalize.js';
+import { normalizeJiraIssue } from 'contextory-jira/jira/normalize.js';
 import { available } from '../src/core/model.js';
 import { conceptPath, markdownLinks, parseConcept, validateBundle } from '../src/export/okf.js';
 import { commentIdentity, renderNormalizedBundle } from '../src/export/normalized.js';

@@ -1,11 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { JiraConnector } from '../src/connectors/jira/connector.js';
-import { JiraSyncSource } from '../src/connectors/jira/sync-source.js';
-import type { JiraRequest, JiraResponse, JiraTransport } from '../src/connectors/jira/transport.js';
-import { ticketForError } from '../src/core/ticket-diagnostic.js';
+import { JiraConnector } from 'contextory-jira/jira/connector.js';
+import { JiraSyncSource } from 'contextory-jira/jira/sync-source.js';
+import type { JiraRequest, JiraResponse, JiraTransport } from 'contextory-jira/jira/transport.js';
+import { ticketForError, SyncSourceError } from 'contextory/connector-sdk';
 import type { SyncReadActivity } from '../src/sync/activity.js';
-import { SyncSourceError } from '../src/sync/source.js';
 
 const now = '2026-10-13T14:00:00Z';
 const identity = { connector: 'jira-cloud', instance: 'synthetic-cloud', immutableId: '1' };

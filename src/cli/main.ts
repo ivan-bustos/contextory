@@ -3,7 +3,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { ConfigError, DEFAULT_CONFIG_FILE } from '../config/index.js';
 import { loadDownloadConfig } from '../download/config.js';
-import { createDownloadSource } from '../download/provider.js';
+import { prepareConnector } from '../download/provider.js';
 import { readDownloadStatus, runDownload } from '../download/engine.js';
 import { hasDownloadState, readDownloadState } from '../download/store.js';
 import { outputDiagnostic } from './output-diagnostic.js';
@@ -13,13 +13,13 @@ import { createDownloadReporter } from './download-reporter.js';
 const version = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 const HELP = `Contextory ${version}
 
-Download Jira or GitHub Issues content as local JSON files.
+Download source content as local JSON files with one installed connector.
 
 Usage: contextory validate-config [--json] [--verbose]
        contextory start [--json] [--verbose]
        contextory resume [--json] [--verbose]
 
-  validate-config  Check project configuration locally without accessing the source.
+  validate-config  Check configuration and the installed connector without accessing the source.
   start            Check for updates; download new or changed content only.
   resume           Continue interrupted work and retry unfinished tickets.
 
@@ -31,8 +31,8 @@ Each JSON file includes downloadedAt and a conversion status/reason. Updated
 content is downloaded again and marked awaiting-conversion with reason updated.
 No AI conversion is performed. Existing downloads are preserved on read failures.
 
-Supply CONTEXTORY_JIRA_EMAIL and CONTEXTORY_JIRA_API_TOKEN through your environment
-or password manager. Credentials are not stored, and .env is not loaded automatically.
+Install exactly one of contextory-jira or contextory-github alongside Contextory.
+Supply that connector’s credentials through the environment. .env is not loaded.
 
 Options:
   --json         Emit a compact JSON result; progress remains on stderr.
@@ -44,6 +44,7 @@ Exit codes: 0 complete/valid, 3 paused/incomplete, 2 configuration or safety err
 `;
 function unsupported(): never { throw new ConfigError('Unsupported command or arguments. Run contextory --help.'); }
 export interface CliDependencies {
+  readonly prepareConnector?: typeof prepareConnector;
   readonly environment?: Readonly<Record<string, string | undefined>>;
   readonly fetch?: typeof fetch;
   readonly writeProgress?: (text: string) => void;
@@ -67,6 +68,7 @@ export async function run(args: string[], cwd = process.cwd(), dependencies: Cli
     const output = (value: object): string => `${JSON.stringify(value, null, json ? undefined : 2)}\n`;
     if (verbose) emit('Download: validating project configuration and local paths.\n');
     const { config, root } = loadDownloadConfig(DEFAULT_CONFIG_FILE, cwd);
+    const connect = await (dependencies.prepareConnector ?? prepareConnector)(config);
     if (command === 'validate-config') return { code: 0, stdout: json ? output({ valid: true }) : 'Configuration is valid. Credentials and source access were not checked.\n', stderr: messages.join('') };
 
     // Check local state before resolving credentials; never silently reset it.
@@ -91,8 +93,8 @@ export async function run(args: string[], cwd = process.cwd(), dependencies: Cli
       if (verbose) emit(command === 'start'
         ? 'Starting fresh discovery; unchanged files are preserved and unfinished tickets are retained.\n'
         : 'Continuing the saved scan and retrying unfinished tickets.\n');
-      let source: Awaited<ReturnType<typeof createDownloadSource>>;
-      try { source = await createDownloadSource(config, dependencies, controller.signal); }
+      let source: Awaited<ReturnType<typeof connect>>;
+      try { source = await connect(dependencies, controller.signal); }
       catch (cause) {
         if (controller.signal.aborted) return { code: 3, stdout: output({ status: 'paused', reason: 'interrupted' }), stderr: messages.join('') };
         throw cause;

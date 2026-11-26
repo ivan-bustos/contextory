@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
-const { run } = await import(pathToFileURL(resolve('dist/cli/main.js')).href) as typeof import('../src/cli/main.js');
-import { extractAcceptanceCriteria } from '../src/connectors/github/source.js';
+import { run } from './cli-fixture.js';
+import { extractAcceptanceCriteria } from 'contextory-github/source.js';
 
 const repo = 'example/stories';
 const endpoint = '/repos/' + repo;

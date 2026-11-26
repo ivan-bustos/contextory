@@ -7,8 +7,8 @@ import remarkGfm from 'remark-gfm';
 import { available, sourceIdentityKey } from '../src/core/model.js';
 import type { Field, NormalizedTicket, TextContent } from '../src/core/model.js';
 import { assertNormalizedTicket } from '../src/core/validation.js';
-import { normalizeJiraComment, normalizeJiraIssue, normalizeJiraTimestamp } from '../src/connectors/jira/normalize.js';
-import { normalizeJiraRichText, safeJiraHttpUrl } from '../src/connectors/jira/rich-text.js';
+import { normalizeJiraComment, normalizeJiraIssue, normalizeJiraTimestamp } from 'contextory-jira/jira/normalize.js';
+import { normalizeJiraRichText, safeJiraHttpUrl } from 'contextory-jira/jira/rich-text.js';
 
 const options = { instance: 'stable-cloud-id', siteUrl: 'https://example.atlassian.net', observedAt: '2026-10-08T10:00:00Z', acceptanceCriteriaField: 'customfield_10042' };
 const ticket = { connector: 'jira-cloud', instance: options.instance, immutableId: '10001' };

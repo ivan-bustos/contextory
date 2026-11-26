@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { JiraConnector } from '../src/connectors/jira/connector.js';
-import type { JiraConnectorOptions } from '../src/connectors/jira/connector.js';
-import type { JiraRequest, JiraResponse } from '../src/connectors/jira/transport.js';
-import { jiraScopePredicate, jiraUpdatedSinceJql } from '../src/connectors/jira/incremental.js';
+import { JiraConnector } from 'contextory-jira/jira/connector.js';
+import type { JiraConnectorOptions } from 'contextory-jira/jira/connector.js';
+import type { JiraRequest, JiraResponse } from 'contextory-jira/jira/transport.js';
+import { jiraScopePredicate, jiraUpdatedSinceJql } from 'contextory-jira/jira/incremental.js';
 import { normalizedRelevantContentHash } from '../src/core/relevant-content.js';
 import { available } from '../src/core/model.js';
 import { fixture } from './normalized-fixture.js';

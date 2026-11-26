@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { JiraConnector } from '../src/connectors/jira/connector.js';
-import { JiraSyncSource } from '../src/connectors/jira/sync-source.js';
-import { downloadDiagnostic } from '../src/download/diagnostics.js';
-import { ticketForError } from '../src/core/ticket-diagnostic.js';
+import { JiraConnector } from 'contextory-jira/jira/connector.js';
+import { JiraSyncSource } from 'contextory-jira/jira/sync-source.js';
 import { normalizedRelevantContentHash } from '../src/core/relevant-content.js';
-import type { JiraRequest, JiraResponse } from '../src/connectors/jira/transport.js';
+import type { JiraRequest, JiraResponse } from 'contextory-jira/jira/transport.js';
+
+const { downloadDiagnostic } = await import(new URL('../../dist/download/diagnostics.js', import.meta.url).href) as typeof import('../src/download/diagnostics.js');
+const { ticketForError } = await import(new URL('../../dist/core/ticket-diagnostic.js', import.meta.url).href) as typeof import('../src/core/ticket-diagnostic.js');
 
 const start = '2026-10-13T14:00:00Z';
 const identity = { connector: 'jira-cloud', instance: 'synthetic-cloud', immutableId: '1' };

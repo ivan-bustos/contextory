@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { available } from '../src/core/model.js';
-import { normalizeJiraRichText } from '../src/connectors/jira/rich-text.js';
+import { normalizeJiraRichText } from 'contextory-jira/jira/rich-text.js';
 import { renderNormalizedBundle } from '../src/export/normalized.js';
 import { OutputError } from '../src/output/policy.js';
 import { ticket, fixture, exportOptions } from './normalized-fixture.js';

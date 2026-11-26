@@ -4,9 +4,8 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 const executable = process.env.CONTEXTORY_TEST_CLI ?? resolve('dist/cli/main.js');
-const { run } = await import(pathToFileURL(executable).href) as typeof import('../src/cli/main.js');
+import { run } from './cli-fixture.js';
 const fixture = { schemaVersion: 2, provider: { name: 'storyboard-fixture', instance: 'synthetic-team', scope: { kind: 'project', value: 'demo' } }, downloadDirectory: 'downloads' };
 function directory(check: (root: string) => Promise<void> | void) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'contextory-cli-')));
@@ -54,12 +53,12 @@ test('verbose combines with JSON in either order and remains offline for validat
 
 test('validate-config is a read-only local check with no credentials or runtime initialization', () => directory(async root => {
   const path = join(root, 'contextory.config.json');
-  const contents = JSON.stringify({ ...fixture, provider: { name: 'jira-cloud', instance: 'private-cloud', siteUrl: 'https://tenant.atlassian.net', scope: { kind: 'project', value: 'DEMO' } } });
+  const contents = JSON.stringify({ ...fixture, provider: { ...fixture.provider, instance: 'private-fixture' } });
   writeFileSync(path, contents);
   for (const args of [['validate-config'], ['validate-config', '--json']]) {
     const result = await run(args, root, offline); assert.equal(result.code, 0, result.stderr);
     if (args.includes('--json')) assert.ok(JSON.parse(result.stdout));
-    assert.doesNotMatch(result.stdout + result.stderr, /private-cloud|tenant\.atlassian/);
+    assert.doesNotMatch(result.stdout + result.stderr, /private-fixture/);
   }
   assert.equal(readFileSync(path, 'utf8'), contents); assert.deepEqual(readdirSync(root), ['contextory.config.json']);
 }));

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { inspect } from 'node:util';
-import { JiraApiTokenCredential, JiraApiTokenCredentialError } from '../src/connectors/jira/token-credential.js';
+import { JiraApiTokenCredential, JiraApiTokenCredentialError } from 'contextory-jira/jira/token-credential.js';
 
 test('external email/API token credential produces Basic authentication without guessed expiry', () => {
   const credential = new JiraApiTokenCredential({ email: 'user@example.test', apiToken: 'synthetic-token:opaque' });

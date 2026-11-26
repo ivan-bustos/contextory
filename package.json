@@ -3,14 +3,16 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Download Jira tickets as durable JSON",
+  "description": "Download source content as durable JSON with a single connector",
   "scripts": {
     "build": "node scripts/clean.mjs dist && tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc -p tsconfig.core-tests.json --noEmit",
     "lint": "node scripts/lint.mjs",
-    "test": "npm run build && node scripts/clean.mjs dist-tests && tsc && node scripts/test.mjs",
+    "test": "npm run build && node scripts/clean.mjs dist-tests && tsc -p tsconfig.core-tests.json && node scripts/test.mjs",
     "pack:check": "npm run build && node scripts/pack-smoke.mjs",
-    "check": "npm run lint && npm run typecheck && npm test && npm run pack:check"
+    "check": "npm run lint && npm run typecheck && npm test && npm run pack:check",
+    "test:connectors": "npm run build && node scripts/clean.mjs dist-tests && tsc && node scripts/test.mjs",
+    "bundle:connector": "node scripts/bundle-connector.mjs"
   },
   "dependencies": {
     "ajv": "8.20.0",
@@ -36,5 +38,8 @@
     "schemas/**/*.json",
     "README.md",
     "docs/**/*.md"
-  ]
+  ],
+  "exports": {
+    "./connector-sdk": "./dist/connector-sdk.js"
+  }
 }
