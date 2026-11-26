@@ -12,6 +12,12 @@ function run(args, cwd = process.cwd(), expectedStatus = 0, environment = proces
   if (result.status !== expectedStatus) throw new Error(`${args.join(' ')}\n${result.stderr}\n${result.stdout}`);
   return result.stdout;
 }
+function runFailure(args, cwd, environment) {
+  const result = spawnSync(process.execPath, [npmCli, ...args], { cwd, encoding: 'utf8', env: environment });
+  if (result.error) throw result.error;
+  if (result.status !== 2) throw new Error(`Expected safe failure: ${result.status}: ${result.stderr}`);
+  return result.stderr;
+}
 function tree(directory) {
   return Object.fromEntries(readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
     const path = join(directory, entry.name);
@@ -43,94 +49,138 @@ try {
   const common = ['exec', '--yes', '--ignore-scripts', '--package', archive, '--', 'contextory'];
   if (run([...common, '--version'], temporary).trim() !== pkg.version) throw new Error('Tarball version mismatch');
   const help = run([...common, '--help'], temporary);
-  if (!help.includes('Usage: contextory') || !['validate-config', 'start', 'resume'].every(command => help.includes(command)) || /\blegacy\b|\binit\b|\bsync\b|\binbox\b|\bretrieve\b|\bevidence\b|\bpause\b|--config|--provider|--recover-/i.test(help)) throw new Error('Packed help does not match the three-command interface');
+  if (!help.includes('Usage: contextory') || !help.includes('--verbose') || !['validate-config', 'start', 'resume'].every(command => help.includes(command)) || /\blegacy\b|\binit\b|\bsync\b|\binbox\b|\bretrieve\b|\bevidence\b|\bpause\b|--config|--provider|--recover-/i.test(help)) throw new Error('Packed help does not match the three-command interface');
   const workspace = join(temporary, 'fixture-workspace'); mkdirSync(workspace);
   const fixtureConfig = { schemaVersion: 2, provider: { name: 'storyboard-fixture', instance: 'synthetic-team', scope: { kind: 'project', value: 'demo' } }, downloadDirectory: 'downloaded/tickets', limits: { maxTickets: 1 } };
   writeFileSync(join(workspace, 'contextory.config.json'), JSON.stringify(fixtureConfig));
   const noNetwork = join(temporary, 'no-network.mjs'); writeFileSync(noNetwork, `globalThis.fetch = async () => { throw new Error('Offline command attempted network access'); };\n`);
   const offlineEnv = { ...process.env, NODE_OPTIONS: `--import=${pathToFileURL(noNetwork).href}`, CONTEXTORY_JIRA_EMAIL: '', CONTEXTORY_JIRA_API_TOKEN: '' };
-  const beforeValidation = JSON.stringify(tree(workspace));
-  JSON.parse(run([...common, 'validate-config', '--json'], workspace, 0, offlineEnv));
-  if (JSON.stringify(tree(workspace)) !== beforeValidation) throw new Error('Packed validate-config wrote files');
-  writeFileSync(join(workspace, 'contextory.config.json'), JSON.stringify({ ...fixtureConfig, limits: { maxTickets: 0 } }));
-  const beforeInvalid = JSON.stringify(tree(workspace));
-  run([...common, 'validate-config', '--json'], workspace, 2, offlineEnv);
-  if (JSON.stringify(tree(workspace)) !== beforeInvalid) throw new Error('Packed schema validation changed invalid configuration');
-  writeFileSync(join(workspace, 'contextory.config.json'), JSON.stringify(fixtureConfig));
-  run([...common, 'resume', '--json'], workspace, 2, offlineEnv);
-  if (JSON.stringify(tree(workspace)) !== beforeValidation) throw new Error('Packed resume initialized absent work');
-  const first = JSON.parse(run([...common, 'start', '--json'], workspace, 3, offlineEnv));
-  if (first.status !== 'paused' || first.downloaded !== 1) throw new Error('Packed start did not retain bounded work');
-  run([...common, 'resume', '--json'], workspace, 3, offlineEnv);
-  const completed = JSON.parse(run([...common, 'resume', '--json'], workspace, 0, offlineEnv));
-  if (completed.status !== 'complete' || completed.pending !== 3) throw new Error('Packed resume did not complete the JSON downloads');
-  checkDownloads(join(workspace, fixtureConfig.downloadDirectory), 3);
-  const beforeNoOp = JSON.stringify(tree(workspace));
-  run([...common, 'resume', '--json'], workspace, 0, offlineEnv);
-  if (JSON.stringify(tree(workspace)) !== beforeNoOp) throw new Error('Completed resume was not a no-op');
-  const downloads = JSON.stringify(tree(join(workspace, fixtureConfig.downloadDirectory)));
-  run([...common, 'start', '--json'], workspace, 3, offlineEnv);
-  run([...common, 'resume', '--json'], workspace, 3, offlineEnv);
-  run([...common, 'resume', '--json'], workspace, 0, offlineEnv);
-  if (JSON.stringify(tree(join(workspace, fixtureConfig.downloadDirectory))) !== downloads) throw new Error('Repeated start rewrote unchanged JSON');
+  for (const command of ['validate-config', 'start', 'resume']) {
+    if (!runFailure([...common, command, '--json'], workspace, offlineEnv).includes('internal tests only')) throw new Error('Packed CLI exposed the synthetic fixture');
+  }
   for (const command of ['init', 'sync', 'status', 'pause', 'inbox', 'retrieve', 'evidence', 'config']) run([...common, command], workspace, 2, offlineEnv);
-  for (const flag of ['--config', '--provider', '--max-tickets', '--recover-locks']) run([...common, 'start', flag, 'private-marker'], workspace, 2, offlineEnv);
+  run([...common, 'start', '--verbose', '--verbose'], workspace, 2, offlineEnv);
+  if (files.some(path => /^dist\/connectors\/(?:jira|github)\//.test(path)) || !files.includes('dist/connector-sdk.js')) throw new Error('Incorrect packed connector boundary');
 
-  if (files.some(path => /^dist\/connectors\/(?:jira|github)\//.test(path))) throw new Error('Vendor implementations must not ship in core');
-  if (!files.includes('dist/connector-sdk.js')) throw new Error('Packed connector SDK is missing');
+  const jira = join(temporary, 'jira-workspace'); mkdirSync(jira);
+  const jiraInstall = join(temporary, 'jira-install'); mkdirSync(jiraInstall);
+  const jiraConfig = { schemaVersion: 2, provider: { name: 'jira-cloud', instance: 'packed-cloud', siteUrl: 'https://packed-fixture.atlassian.net', scope: { kind: 'project', value: 'DEMO' } }, downloadDirectory: 'tickets', limits: { pageSize: 1, maxTickets: 1 } };
+  writeFileSync(join(jira, 'contextory.config.json'), JSON.stringify(jiraConfig));
+  const env = { ...process.env, CONTEXTORY_JIRA_EMAIL: 'packed-user@example.invalid', CONTEXTORY_JIRA_API_TOKEN: 'packed-token-sentinel', CTY_PACK_FAILURE: '', CTY_PACK_UNSAFE_COMMENT: '', CTY_PACK_COMMENT_PERMISSION: '', NODE_OPTIONS: `--import=${pathToFileURL(resolve('scripts/jira-pack-fixture.mjs')).href}` };
+  const install = (where, ...packages) => run(['install', '--save-exact', '--ignore-scripts', '--no-audit', '--no-fund', ...packages], where);
+  const installedCli = where => join(where, 'node_modules/contextory/dist/cli/main.js');
+  function launch(entry, cwd, args, environment = offlineEnv) {
+    const result = spawnSync(process.execPath, [entry, ...args], { cwd, encoding: 'utf8', env: environment });
+    if (result.error) throw result.error;
+    return result;
+  }
+  function expect(result, status, diagnostic) {
+    if (result.status !== status || (diagnostic && !diagnostic.test(result.stderr))) throw new Error(`Unexpected CLI result: ${result.status}: ${result.stderr} ${result.stdout}`);
+    return result.stdout;
+  }
   const jiraTarball = process.env.CONTEXTORY_TEST_JIRA_TARBALL;
-  if (!jiraTarball) {
-    console.log(`Verified standalone core tarball: ${files.length} allowlisted files and offline CLI fixture.`);
-  } else {
-    const jira = join(temporary, 'jira-workspace'); mkdirSync(jira);
-    const jiraConfig = { schemaVersion: 2, provider: { name: 'jira-cloud', instance: 'packed-cloud', siteUrl: 'https://packed-fixture.atlassian.net', scope: { kind: 'project', value: 'DEMO' } }, downloadDirectory: 'tickets', limits: { pageSize: 1, maxTickets: 1 } };
-    writeFileSync(join(jira, 'contextory.config.json'), JSON.stringify(jiraConfig));
-    const env = { ...process.env, CONTEXTORY_JIRA_EMAIL: 'packed-user@example.invalid', CONTEXTORY_JIRA_API_TOKEN: 'packed-token-sentinel', CTY_PACK_FAILURE: '', CTY_PACK_UNSAFE_COMMENT: '', NODE_OPTIONS: `--import=${pathToFileURL(resolve('scripts/jira-pack-fixture.mjs')).href}` };
-    // Use installed tarballs, not a development link or a registry lookup for a first-party package.
-    run(['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock',
-      archive, resolve(jiraTarball)], jira);
-    const packed = resolve(jira, 'node_modules/contextory/dist/cli/main.js');
-    const jiraRun = (args, expectedStatus = 0, environment = env, entry = packed) => {
-      const result = spawnSync(process.execPath, [entry, ...args], { cwd: jira, encoding: 'utf8', env: environment });
-      if (result.error) throw result.error;
-      if (result.status !== expectedStatus) throw new Error('Packed Jira CLI returned unexpected status: ' + result.status + ': ' + result.stderr);
-      return result.stdout;
-    };
+  const githubTarball = process.env.CONTEXTORY_TEST_GITHUB_TARBALL;
+  const githubConfig = { schemaVersion: 2, provider: { name: 'github', instance: 'packed-github', scope: { kind: 'repository', value: 'example/stories' } }, downloadDirectory: 'issues', limits: { maxTickets: 1 } };
+  const jiraEntry = installedCli(jiraInstall);
+  if (jiraTarball) {
+    install(jiraInstall, archive, resolve(jiraTarball));
+    const jiraRun = (args, expectedStatus = 0, environment = env, entry = jiraEntry) => expect(launch(entry, jira, args, environment), expectedStatus);
     const configBytes = readFileSync(join(jira, 'contextory.config.json'), 'utf8');
-    const original = configBytes;
+    const original = JSON.stringify(tree(jira));
     jiraRun(['validate-config', '--json'], 0, offlineEnv);
-    if (readFileSync(join(jira, 'contextory.config.json'), 'utf8') !== original || existsSync(join(jira, '.contextory'))) throw new Error('Packed Jira validation was not local and read-only');
+    if (JSON.stringify(tree(jira)) !== original) throw new Error('Packed Jira validation was not local and read-only');
     const secrets = [env.CONTEXTORY_JIRA_EMAIL, env.CONTEXTORY_JIRA_API_TOKEN, Buffer.from(`${env.CONTEXTORY_JIRA_EMAIL}:${env.CONTEXTORY_JIRA_API_TOKEN}`).toString('base64')];
     const containsSecret = text => secrets.some(secret => text.includes(secret));
     const safeFailure = (extra, expected) => {
-      const failure = spawnSync(process.execPath, [packed, 'start', '--json'], { cwd: jira, encoding: 'utf8', env: { ...env, ...extra } });
+      const failure = launch(jiraEntry, jira, ['start', '--json'], { ...env, ...extra });
       if (failure.status !== 2 || !expected.test(failure.stderr)) throw new Error('Packed Jira failure was not reported safely');
       if (containsSecret(failure.stdout + failure.stderr) || /opaque remote body/.test(failure.stdout + failure.stderr)) throw new Error('Packed Jira failure exposed credentials or remote content');
     };
-    for (const [extra, expected] of [[{ CONTEXTORY_JIRA_API_TOKEN: '' }, /CONTEXTORY_JIRA_EMAIL and CONTEXTORY_JIRA_API_TOKEN/], [{ CTY_PACK_FAILURE: '401' }, /Jira authentication failed/], [{ CTY_PACK_FAILURE: '403' }, /Jira authentication failed/]]) safeFailure(extra, expected);
+    for (const [extra, expected] of [[{ CONTEXTORY_JIRA_API_TOKEN: '' }, /CONTEXTORY_JIRA_EMAIL and CONTEXTORY_JIRA_API_TOKEN/], [{ CTY_PACK_FAILURE: '401' }, /jira-authentication/], [{ CTY_PACK_FAILURE: '403' }, /jira-permission/], [{ CTY_PACK_FAILURE: '429' }, /jira-rate-limit/], [{ CTY_PACK_FAILURE: '503' }, /jira-unavailable/]]) safeFailure(extra, expected);
     if (existsSync(join(jira, '.contextory')) || existsSync(join(jira, 'tickets'))) throw new Error('Failed Jira authentication initialized work');
-    const predecessor = process.env.CONTEXTORY_TEST_PRE_SPLIT_CLI;
-    const bounded = JSON.parse(jiraRun(['start', '--json'], 3, env, predecessor ? resolve(predecessor) : packed));
+    const prior = process.env.CONTEXTORY_TEST_PRE_SPLIT_CLI;
+    const bounded = JSON.parse(jiraRun(['start', '--json'], 3, env, prior ? resolve(prior) : jiraEntry));
     if (bounded.downloaded !== 1 || bounded.status !== 'paused') throw new Error('Packed Jira start did not retain bounded progress');
-    const beforeResume = tree(join(jira, 'tickets'));
+    const firstTicket = tree(join(jira, 'tickets'));
     const complete = JSON.parse(jiraRun(['resume', '--json']));
     const afterResume = tree(join(jira, 'tickets'));
-    if (Object.entries(beforeResume).some(([name, content]) => afterResume[name] !== content)) {
-      throw new Error('Migration rewrote an already completed Jira ticket');
-    }
+    if (Object.entries(firstTicket).some(([name, bytes]) => afterResume[name] !== bytes)) throw new Error('Resume rewrote a completed ticket');
     if (complete.status !== 'complete' || complete.pending !== 2) throw new Error('Packed Jira resume failed');
     checkDownloads(join(jira, 'tickets'), 2);
-    const noOp = JSON.stringify({ config: readFileSync(join(jira, 'contextory.config.json'), 'utf8'), state: tree(join(jira, '.contextory')), tickets: tree(join(jira, 'tickets')) }); jiraRun(['resume', '--json'], 0, offlineEnv);
-    if (JSON.stringify({ config: readFileSync(join(jira, 'contextory.config.json'), 'utf8'), state: tree(join(jira, '.contextory')), tickets: tree(join(jira, 'tickets')) }) !== noOp) throw new Error('Packed Jira completed resume changed durable data');
+    const noOp = JSON.stringify(tree(jira)); jiraRun(['resume', '--json'], 0, offlineEnv);
+    if (JSON.stringify(tree(jira)) !== noOp) throw new Error('Packed Jira completed resume changed durable data');
     if (readFileSync(join(jira, 'contextory.config.json'), 'utf8') !== configBytes) throw new Error('Packed Jira start rewrote configuration');
-    if (containsSecret(JSON.stringify({ config: readFileSync(join(jira, 'contextory.config.json'), 'utf8'), state: tree(join(jira, '.contextory')), tickets: tree(join(jira, 'tickets')) }))) throw new Error('Credentials persisted by packed Jira CLI');
+    if (containsSecret(JSON.stringify(tree(jira)))) throw new Error('Credentials persisted by packed Jira CLI');
+    const beforeRetry = JSON.stringify(tree(join(jira, 'tickets')));
+    writeFileSync(join(jira, 'contextory.config.json'), JSON.stringify({ ...jiraConfig, limits: { pageSize: 1, maxTickets: 10 } }));
+    const rejected = launch(jiraEntry, jira, ['start', '--json', '--verbose'], { ...env, CTY_PACK_COMMENT_PERMISSION: '1' });
+    const rejectedResult = JSON.parse(rejected.stdout);
+    if (rejected.status !== 3 || rejectedResult.failed !== 1 || rejectedResult.unchanged !== 1 || rejectedResult.retryPending !== 1 || !/jira-permission/.test(rejected.stderr) || !/reading comments/.test(rejected.stderr) || !/resume --verbose/.test(rejected.stderr)) throw new Error('Packed verbose retry diagnostics failed');
+    if (containsSecret(rejected.stdout + rejected.stderr) || /private-comment-error-body/.test(rejected.stdout + rejected.stderr)) throw new Error('Packed verbose output disclosed private data');
+    const retried = JSON.parse(jiraRun(['resume', '--verbose', '--json']));
+    if (retried.status !== 'complete' || retried.failed !== 0 || retried.downloaded !== 0 || retried.unchanged !== 1 || retried.retryPending !== 0) throw new Error('Packed resume did not retry only unfinished work');
+    if (JSON.stringify(tree(join(jira, 'tickets'))) !== beforeRetry) throw new Error('Retry rewrote unchanged JSON');
     writeFileSync(join(jira, 'contextory.config.json'), JSON.stringify({ ...jiraConfig, provider: { ...jiraConfig.provider, credentialReference: 'env:CTY_PACK' } }));
     const customEnv = { ...env, CONTEXTORY_JIRA_EMAIL: 'unused-default@example.invalid', CONTEXTORY_JIRA_API_TOKEN: 'unused-default-token', CTY_PACK_EMAIL: env.CONTEXTORY_JIRA_EMAIL, CTY_PACK_API_TOKEN: env.CONTEXTORY_JIRA_API_TOKEN };
     jiraRun(['start', '--json'], 3, customEnv);
     const custom = JSON.parse(jiraRun(['resume', '--json'], 0, customEnv));
     if (custom.status !== 'complete' || custom.pending !== 2) throw new Error('Packed custom reference did not override default credentials');
     safeFailure({ ...customEnv, CTY_PACK_API_TOKEN: '' }, /Custom references never fall back to defaults/);
-    if (containsSecret(JSON.stringify({ config: readFileSync(join(jira, 'contextory.config.json'), 'utf8'), state: tree(join(jira, '.contextory')), tickets: tree(join(jira, 'tickets')) }))) throw new Error('Credentials persisted by packed custom Jira CLI');
-    console.log(`Verified local npx-compatible tarball: ${files.length} allowlisted files; three-command help/version, offline validation, bounded start/resume, configured JSON destination and metadata, completed no-op, removed command rejection, mocked Jira authentication and credential isolation passed.`);
+    if (containsSecret(JSON.stringify(tree(jira)))) throw new Error('Credentials persisted by packed custom Jira CLI');
+    console.log('Verified isolated Jira installation, safe diagnostics, checkpoint resume and unchanged JSON.');
   }
+
+  const github = join(temporary, 'github-workspace'); mkdirSync(github);
+  writeFileSync(join(github, 'contextory.config.json'), JSON.stringify(githubConfig));
+  if (githubTarball) {
+    // Same-directory install and npm entry point from the quickstart.
+    install(github, archive, resolve(githubTarball));
+    const githubEnv = { ...process.env, CONTEXTORY_GITHUB_TOKEN: 'packed-github-token', NODE_OPTIONS: `--import=${pathToFileURL(resolve('scripts/github-pack-fixture.mjs')).href}` };
+    const githubRun = (args, status = 0, environment = githubEnv) =>
+      run(['exec', '--offline', '--', 'contextory', ...args], github, status, environment);
+    githubRun(['validate-config', '--json'], 0, offlineEnv);
+    const first = JSON.parse(githubRun(['start', '--json', '--verbose'], 3));
+    if (first.downloaded !== 1) throw new Error('GitHub did not retain bounded work');
+    const finished = JSON.parse(githubRun(['resume', '--json']));
+    if (finished.pending !== 2) throw new Error('GitHub did not resume both issues or incorrectly retained the PR');
+    checkDownloads(join(github, 'issues'), 2);
+    const tickets = Object.values(tree(join(github, 'issues')));
+    if (tickets.some(bytes => {
+      const { ticket } = JSON.parse(bytes);
+      return !ticket.acceptanceCriteria.value.text.includes('Conservar SVG') || !ticket.comments.items.length || bytes.includes('packed-github-token');
+    })) throw new Error('GitHub did not preserve safe comments and checklist');
+    githubRun(['resume', '--json'], 0, offlineEnv);
+    console.log('Verified user-facing npm install/exec with GitHub, Markdown, comments and PR exclusion.');
+  }
+
+  const probe = join(temporary, 'gate-install'); mkdirSync(probe);
+  const isolated = join(temporary, 'gate-workspace'); mkdirSync(isolated);
+  install(probe, archive);
+  const executable = installedCli(probe);
+  const configFile = join(isolated, 'contextory.config.json');
+  writeFileSync(configFile, JSON.stringify(githubConfig));
+  const snapshot = JSON.stringify(tree(isolated));
+  const rejectEveryCommand = message => {
+    for (const command of ['validate-config', 'start', 'resume']) expect(launch(executable, isolated, [command, '--json']), 2, message);
+    if (JSON.stringify(tree(isolated)) !== snapshot) throw new Error('Connector gate wrote workspace state');
+  };
+  rejectEveryCommand(/requires contextory-github/);
+  // Small manifests model the cardinality guard independently of private repos.
+  const stub = (name, source) => {
+    const directory = join(probe, 'node_modules', name); mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, 'package.json'), JSON.stringify({ name, type: 'module', exports: './index.js' }));
+    writeFileSync(join(directory, 'index.js'), source);
+    return directory;
+  };
+  const jiraStub = stub('contextory-jira', "throw Error('Wrong connector must not load');");
+  rejectEveryCommand(/Remove contextory-jira/);
+  stub('contextory-github', "export const connectorApiVersion = 2;");
+  rejectEveryCommand(/requires exactly one connector/);
+  rmSync(jiraStub, { recursive: true });
+  rejectEveryCommand(/Incompatible contextory-github/);
+  if (jiraTarball && githubTarball) {
+    install(probe, resolve(jiraTarball), resolve(githubTarball));
+    rejectEveryCommand(/requires exactly one connector/);
+  }
+  console.log(`Verified core tarball: ${files.length} allowlisted files; no fixture, no plugin, mismatch, multiple plugins and incompatible API fail safely.`);
 } finally { rmSync(temporary, { recursive: true, force: true }); }

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import { fullFormats } from 'ajv-formats/dist/formats.js';
 import { ConfigError } from '../src/config/index.js';
@@ -18,8 +17,7 @@ import { assertConfigSchema, assertDownloadSchema, SchemaValidationError } from 
 import type { SyncSource } from '../src/sync/source.js';
 import { fixture, ticket } from './normalized-fixture.js';
 
-const executable = process.env.CONTEXTORY_TEST_CLI ?? resolve('dist/cli/main.js');
-const { run } = await import(pathToFileURL(executable).href) as typeof import('../src/cli/main.js');
+import { run } from './cli-fixture.js';
 const schemas = {
   config: JSON.parse(readFileSync(resolve('schemas/contextory.config.schema.json'), 'utf8')),
   download: JSON.parse(readFileSync(resolve('schemas/contextory.download.schema.json'), 'utf8')),

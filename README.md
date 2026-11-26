@@ -1,7 +1,8 @@
 # Contextory
 
-Contextory downloads Jira Cloud or GitHub Issues content as JSON files. Install the [separate connector package](docs/connector-packages.md) for your provider. It does not run AI or convert
-those files into another format.
+Contextory downloads source content as JSON files using exactly one installed
+connector. See [installation](docs/connector-packages.md) for Jira Cloud and
+GitHub Issues. Contextory does not run AI or convert those files into another format.
 
 ## Configure
 
@@ -44,19 +45,40 @@ See [Atlassian's token setup](https://support.atlassian.com/atlassian-account/do
 From the project containing the configuration:
 
 ```sh
-contextory validate-config
-contextory start
-contextory resume
+npm exec --offline -- contextory validate-config
+npm exec --offline -- contextory start
+npm exec --offline -- contextory resume
 ```
 
-- `validate-config` checks the configuration and local paths without contacting the provider.
-- `start` sets up its own checkpoint on the first run, then downloads tickets.
-  Later runs check for updates. An unfinished scan is continued, never discarded.
-- `resume` continues interrupted or incomplete work. It does not start a new scan
+- `validate-config` checks the configuration, local paths, and installed connector without contacting the provider.
+- `start` starts fresh discovery and keeps unfinished tickets for retry. After a
+  successful Jira baseline, it queries for changed issues in bulk, then reads those
+  tickets and their comments. Initial runs and periodic Jira reconciliation read
+  the full scope. GitHub scans the repository for issue and comment changes.
+  Unchanged JSON files are not rewritten or counted as failures.
+- `resume` continues the saved scan and retries unfinished tickets. It does not start a new scan
   after completion. Stop a running download with Ctrl-C.
 
 Add `--json` for a compact final result. Progress goes to stderr. Exit codes are
 `0` for complete/valid, `3` for paused/incomplete, and `2` for setup/safety errors.
+Add `--verbose` to see ticket stages, unchanged results and safe error details:
+
+```sh
+contextory start --verbose
+contextory resume --verbose --json
+```
+
+Failures show an issue key or hashed filename, stage and diagnostic code even
+without `--verbose`. Fix the reported cause, then retry with `resume`. No source
+bodies, credentials, URLs or raw errors are logged. `pending` counts files awaiting
+conversion; `retryPending` counts known tickets still needing download. Those are
+different queues. Keep downloaded files and `.contextory/` when retrying.
+
+Jira search is eventually consistent. Incremental queries overlap the last completed
+scan by five minutes; a full reconciliation is due after 24 hours, on the next run.
+This helps detect changes omitted by search or not reflected in an issue timestamp.
+Contextory does not poll while it is idle.
+
 The package is unpublished: from a built checkout, replace `contextory` with
 `node /absolute/path/to/contextory/dist/cli/main.js`.
 

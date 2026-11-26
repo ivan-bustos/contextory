@@ -9,6 +9,7 @@
     "tests/cli-progress.test.ts",
     "tests/content-policy-regression.test.ts",
     "tests/download-engine.test.ts",
+    "tests/jira-auth-diagnostics.test.ts",
     "tests/download-sanitize.test.ts",
     "tests/evidence-archive.test.ts",
     "tests/export-snapshot.test.ts",

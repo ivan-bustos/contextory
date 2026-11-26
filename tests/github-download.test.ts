@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
-const { run } = await import(pathToFileURL(resolve('dist/cli/main.js')).href) as typeof import('../src/cli/main.js');
+import { run } from './cli-fixture.js';
 import { extractAcceptanceCriteria } from 'contextory-github/source.js';
 
 const repo = 'example/stories';
@@ -57,7 +56,7 @@ test('CLI downloads paginated issue bodies and comments, skips PRs, preserves re
       if (u.pathname === endpoint + '/issues/3/comments') return response([]);
       throw new Error('Unexpected HTTP request');
     };
-    const cli = (action: string) => run([action, '--json'], cwd, { environment: { TEST_GH_TOKEN: 'fake-token' }, fetch });
+    const cli = (action: string, ...flags: string[]) => run([action, '--json', ...flags], cwd, { environment: { TEST_GH_TOKEN: 'fake-token' }, fetch });
     assert.equal((await cli('validate-config')).code, 0);
     assert.equal(calls, 0);
     assert.equal((await cli('start')).code, 3);
@@ -77,7 +76,12 @@ test('CLI downloads paginated issue bodies and comments, skips PRs, preserves re
     assert.deepEqual(files(), before);
     edited = true;
     badComments = true;
-    assert.equal((await cli('start')).code, 3);
+    const failed = await cli('start', '--verbose');
+    assert.equal(failed.code, 3);
+    assert.match(failed.stderr, /Validating GitHub access/);
+    assert.match(failed.stderr, /reading comments|reading-comments/i);
+    assert.match(failed.stderr, /retrieval-failed/);
+    assert.doesNotMatch(failed.stderr, /example\/stories|fake-token|Mi marca|Jira access/);
     assert.deepEqual(files(), before);
     badComments = false;
     assert.equal((await cli('resume')).code, 0);

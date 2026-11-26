@@ -8,7 +8,7 @@ export { assertSourceIdentity, available, missing } from './core/model.js';
 export type { Attachment, Collection, Diagnostic, Diagnostics, Field, JsonValue, NormalizedTicket, Relationship, RelationshipTarget, RetrievalGap, SourceComment, SourceIdentity, SourceStatus, TextContent, VendorMetadata } from './core/model.js';
 export { safeTicketKey, withTicketContext, ticketForError } from './core/ticket-diagnostic.js';
 export { assertNormalizedTicket } from './core/validation.js';
-export { SyncSourceError } from './sync/source.js';
+export { preserveSyncSourceDiagnostic, sourceFailure, SyncSourceError } from './sync/source.js';
 export type { SyncSource } from './sync/source.js';
 
 export interface ConnectorOptions<T> {

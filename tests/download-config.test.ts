@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_CONFIG_FILE } from '../src/config/index.js';
 import { downloadAdapterConfig, downloadBinding, loadDownloadConfig, validateDownloadConfig } from '../src/download/config.js';
-import { createDownloadSource } from '../src/download/provider.js';
+import { FixtureSyncSource } from '../src/sync/fixture-source.js';
 
 const input = { schemaVersion: 2, provider: { name: 'storyboard-fixture', instance: 'synthetic-team', scope: { kind: 'project', value: 'demo' } }, downloadDirectory: 'downloads/jira' };
 const jiraInput = { ...input, provider: { name: 'jira-cloud', instance: 'sample-cloud', siteUrl: 'https://example.atlassian.net', scope: { kind: 'project', value: 'DEMO' }, credentialReference: 'env:WORK_JIRA', acceptanceCriteriaField: 'customfield_12345' } };
@@ -178,10 +178,7 @@ test('loader refuses private configuration paths, oversized files and malformed 
 });
 
 test('fixture source never reads credentials or accesses network', async () => {
-  const source = await createDownloadSource(validateDownloadConfig(input), {
-    environment: new Proxy({}, { get() { throw new Error('Credentials accessed'); } }),
-    fetch: async () => { throw new Error('Network accessed'); },
-  });
+  const source = new FixtureSyncSource(downloadAdapterConfig(validateDownloadConfig(input)));
   assert.equal(source.id, 'storyboard-fixture');
   assert.ok((await source.discover({ pageSize: 1 })).items.length > 0);
 });

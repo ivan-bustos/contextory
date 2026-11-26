@@ -5,3 +5,5 @@ dist-tests/
 .env
 .env.*
 *.tgz
+
+/connector-bundles/
