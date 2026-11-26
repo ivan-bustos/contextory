@@ -12,13 +12,13 @@ import { outputDiagnostic } from './output-diagnostic.js';
 const version = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 const HELP = `Contextory ${version}
 
-Download Jira content as local JSON files.
+Download Jira or GitHub Issues content as local JSON files.
 
 Usage: contextory validate-config [--json]
        contextory start [--json]
        contextory resume [--json]
 
-  validate-config  Check project configuration locally without accessing Jira.
+  validate-config  Check project configuration locally without accessing the source.
   start            Download tickets; check for updates on later runs.
   resume           Continue interrupted or incomplete work.
 
@@ -55,7 +55,7 @@ export async function run(args: string[], cwd = process.cwd(), dependencies: Cli
     const json = args[1] === '--json';
     const output = (value: object): string => `${JSON.stringify(value, null, json ? undefined : 2)}\n`;
     const { config, root } = loadDownloadConfig(DEFAULT_CONFIG_FILE, cwd);
-    if (command === 'validate-config') return { code: 0, stdout: json ? output({ valid: true }) : 'Configuration is valid. Credentials and Jira access were not checked.\n', stderr: '' };
+    if (command === 'validate-config') return { code: 0, stdout: json ? output({ valid: true }) : 'Configuration is valid. Credentials and source access were not checked.\n', stderr: '' };
 
     // Check local state before resolving credentials; never silently reset it.
     const initialized = hasDownloadState(root);
@@ -67,7 +67,7 @@ export async function run(args: string[], cwd = process.cwd(), dependencies: Cli
     const controller = new AbortController(); const stop = (): void => controller.abort();
     process.on('SIGINT', stop); process.on('SIGTERM', stop);
     try {
-      dependencies.writeProgress?.('Validating Jira access.\n');
+      dependencies.writeProgress?.(`Validating ${config.provider.name === 'github' ? 'GitHub' : 'Jira'} access.\n`);
       let source: Awaited<ReturnType<typeof createDownloadSource>>;
       try { source = await createDownloadSource(config, dependencies, controller.signal); }
       catch (cause) {
