@@ -1,6 +1,6 @@
 # Contextory
 
-Contextory downloads Jira content as JSON files. It does not run AI or convert
+Contextory downloads Jira Cloud or GitHub Issues content as JSON files. It does not run AI or convert
 those files into another format.
 
 ## Configure
@@ -49,11 +49,12 @@ contextory start
 contextory resume
 ```
 
-- `validate-config` checks the configuration and local paths without contacting Jira.
+- `validate-config` checks the configuration and local paths without contacting the provider.
 - `start` starts fresh discovery and keeps unfinished tickets for retry. After a
-  successful baseline, it queries Jira for changed issues in bulk, then reads those
-  tickets and their comments. Initial runs and periodic reconciliation read the full
-  scope. Unchanged JSON files are not rewritten or counted as failures.
+  successful Jira baseline, it queries for changed issues in bulk, then reads those
+  tickets and their comments. Initial runs and periodic Jira reconciliation read
+  the full scope. GitHub scans the repository for issue and comment changes.
+  Unchanged JSON files are not rewritten or counted as failures.
 - `resume` continues the saved scan and retries unfinished tickets. It does not start a new scan
   after completion. Stop a running download with Ctrl-C.
 
@@ -118,3 +119,40 @@ checkpoints or ticket files to clear an error. A verified abandoned same-host lo
 can be recovered automatically after a process crash.
 
 [JSON schemas and examples](docs/json-schemas.md) · [Development and checks](docs/development.md)
+
+## GitHub Issues
+
+Use a separate configuration directory per source (including when switching from Jira).
+This example reads one repository and writes normalized JSON locally:
+
+```json
+{
+  "schemaVersion": 2,
+  "provider": {
+    "name": "github",
+    "instance": "github-stories",
+    "scope": { "kind": "repository", "value": "owner/repository" }
+  },
+  "downloadDirectory": "downloads/github"
+}
+```
+
+Supply `CONTEXTORY_GITHUB_TOKEN` from your environment or password manager.
+For private repositories, select only the target repository and grant fine-grained
+**Issues: Read** (GitHub includes Metadata: Read). With a custom
+`credentialReference: "env:NAME"`, set `NAME_TOKEN`; it does not fall back to the
+default. See GitHub's [repository issues API](https://docs.github.com/en/rest/issues/issues#list-repository-issues).
+
+Run `contextory validate-config`, then `contextory start`. Use `contextory resume`
+for unfinished downloads. Open and closed issues and their comments are included;
+pull requests are excluded. Issue Markdown is retained subject to Contextory's
+existing sensitive-content filter. A Markdown heading named **Acceptance criteria**
+or **Criterios de aceptación** also makes that section available separately,
+including task-list state. Source URLs point to the original issues and comments.
+Cross-issue links remain in the Markdown; attachments, GitHub sub-issues and
+Project boards are not fetched.
+
+A fresh start scans the repository again to detect issue and comment changes
+without assuming every change updates the parent issue timestamp. It does not
+rewrite unchanged JSON or infer deletions from absence. For a repository rename,
+start with a separate project config and keep the previous downloads intact.

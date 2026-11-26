@@ -13,13 +13,13 @@ import { createDownloadReporter } from './download-reporter.js';
 const version = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 const HELP = `Contextory ${version}
 
-Download Jira content as local JSON files.
+Download Jira or GitHub Issues content as local JSON files.
 
 Usage: contextory validate-config [--json] [--verbose]
        contextory start [--json] [--verbose]
        contextory resume [--json] [--verbose]
 
-  validate-config  Check project configuration locally without accessing Jira.
+  validate-config  Check project configuration locally without accessing the source.
   start            Check for updates; download new or changed content only.
   resume           Continue interrupted work and retry unfinished tickets.
 
@@ -67,7 +67,7 @@ export async function run(args: string[], cwd = process.cwd(), dependencies: Cli
     const output = (value: object): string => `${JSON.stringify(value, null, json ? undefined : 2)}\n`;
     if (verbose) emit('Download: validating project configuration and local paths.\n');
     const { config, root } = loadDownloadConfig(DEFAULT_CONFIG_FILE, cwd);
-    if (command === 'validate-config') return { code: 0, stdout: json ? output({ valid: true }) : 'Configuration is valid. Credentials and Jira access were not checked.\n', stderr: messages.join('') };
+    if (command === 'validate-config') return { code: 0, stdout: json ? output({ valid: true }) : 'Configuration is valid. Credentials and source access were not checked.\n', stderr: messages.join('') };
 
     // Check local state before resolving credentials; never silently reset it.
     const initialized = hasDownloadState(root);
@@ -83,7 +83,11 @@ export async function run(args: string[], cwd = process.cwd(), dependencies: Cli
     const reporter = createDownloadReporter(emit, verbose);
     process.on('SIGINT', stop); process.on('SIGTERM', stop);
     try {
-      if (verbose || dependencies.writeProgress) emit('Validating Jira access.\n');
+      if (verbose || dependencies.writeProgress) {
+        const provider = config.provider.name;
+        emit(provider === 'storyboard-fixture' ? 'Preparing local fixture.\n'
+          : `Validating ${provider === 'github' ? 'GitHub' : 'Jira'} access.\n`);
+      }
       if (verbose) emit(command === 'start'
         ? 'Starting fresh discovery; unchanged files are preserved and unfinished tickets are retained.\n'
         : 'Continuing the saved scan and retrying unfinished tickets.\n');
