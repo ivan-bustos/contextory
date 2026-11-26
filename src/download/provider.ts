@@ -5,6 +5,7 @@ import { JiraApiTokenCredential } from '../connectors/jira/token-credential.js';
 import { JiraSyncSource } from '../connectors/jira/sync-source.js';
 import { FixtureSyncSource } from '../sync/fixture-source.js';
 import type { SyncSource } from '../sync/source.js';
+import { preserveSyncSourceDiagnostic, sourceFailure } from '../sync/source.js';
 import { downloadAdapterConfig, validateDownloadConfig } from './config.js';
 import type { DownloadConfig } from './config.js';
 
@@ -33,9 +34,9 @@ export async function createDownloadSource(config: DownloadConfig, dependencies:
     const credential = new JiraApiTokenCredential({ email, apiToken });
     const connector = createAuthenticatedJiraConnector(adapter, { resolveCredential: async requested => requested === reference ? credential : undefined, fetch: dependencies.fetch ?? globalThis.fetch });
     const authentication = await connector.authenticate(signal === undefined ? {} : { signal });
-    if (authentication.state !== 'authenticated') throw new Error();
+    if (authentication.state !== 'authenticated') throw sourceFailure(authentication.diagnostic);
     return new JiraSyncSource(connector);
-  } catch {
-    throw new ConfigError('Jira authentication failed. Check the configured site, instance, credentials and access. No credential values were displayed.');
+  } catch (cause) {
+    throw preserveSyncSourceDiagnostic(new ConfigError('Jira authentication failed. Check the configured site, instance, credentials and access. No credential values were displayed.'), cause);
   }
 }

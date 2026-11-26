@@ -29,6 +29,8 @@ export interface DownloadRecord {
   fingerprint: string;
 }
 export interface DownloadScan {
+  /** Kept across start resets until fresh discovery finds them or reaches its end. */
+  previousPending?: Discovery[];
   cursor?: string;
   candidateCheckpoint?: string;
   done: boolean;
@@ -112,15 +114,21 @@ export function readDownloadState(root: string, config: DownloadConfig): Downloa
     };
     for (const [id, raw] of Object.entries(object(value.tickets))) validateRecord(id, raw);
     if (value.scan !== undefined) {
-      const scan = object(value.scan, ['cursor', 'candidateCheckpoint', 'done', 'coverage', 'pending', 'seen', 'cursors']);
+      const scan = object(value.scan, ['previousPending', 'cursor', 'candidateCheckpoint', 'done', 'coverage', 'pending', 'seen', 'cursors']);
       if (typeof scan.done !== 'boolean' || typeof scan.coverage !== 'boolean' || !Array.isArray(scan.pending)
         || !Array.isArray(scan.seen) || !scan.seen.every(hash) || !Array.isArray(scan.cursors) || !scan.cursors.every(hash)
+        || scan.previousPending !== undefined && (!Array.isArray(scan.previousPending) || scan.done)
         || (scan.cursor !== undefined && !token(scan.cursor)) || (scan.candidateCheckpoint !== undefined && !token(scan.candidateCheckpoint))) return fail();
       if (new Set(scan.seen).size !== scan.seen.length || new Set(scan.cursors).size !== scan.cursors.length) return fail();
       const pendingIds = new Set<string>();
       for (const pending of scan.pending) {
         const item = validateDiscovery(pending); const id = ticketId(item.identity);
         if (item.identity.connector !== config.provider.name || item.identity.instance !== config.provider.instance || pendingIds.has(id) || !scan.seen.includes(id)) return fail();
+        pendingIds.add(id);
+      }
+      for (const previous of (scan.previousPending ?? []) as unknown[]) {
+        const item = validateDiscovery(previous); const id = ticketId(item.identity);
+        if (item.identity.connector !== config.provider.name || item.identity.instance !== config.provider.instance || pendingIds.has(id) || scan.seen.includes(id)) return fail();
         pendingIds.add(id);
       }
     }

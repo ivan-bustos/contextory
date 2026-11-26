@@ -146,6 +146,7 @@ export class GitHubIssuesSource implements SyncSource {
     const path = this.#path + '/issues/' + number;
     const url = this.#web + '/issues/' + number;
     const sourceUrls = [{ url }];
+    request.onActivity?.({ phase: 'reading-ticket' });
     const raw = object((await this.#get(path, request.signal)).data);
     if ('pull_request' in raw || raw.number !== number || typeof raw.title !== 'string' || !raw.title.trim() ||
         raw.state !== 'open' && raw.state !== 'closed') return invalid();
@@ -155,6 +156,7 @@ export class GitHubIssuesSource implements SyncSource {
     const expected = raw.comments === 0 ? 0 : positive(raw.comments);
     const comments: SourceComment[] = [];
     const seen = new Set<number>();
+    request.onActivity?.({ phase: 'reading-comments' });
     // Read even an expected-empty list: an issue can change between requests.
     for (let page = 1; ; page++) {
       const { values, hasNext } = await this.#page(path + '/comments', new URLSearchParams({ per_page: '100' }), page, request.signal);
