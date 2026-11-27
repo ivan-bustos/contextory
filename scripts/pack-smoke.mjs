@@ -111,17 +111,18 @@ registerHooks({resolve(specifier, context, next) { if (/(?:^contextory-(?:jira|g
     const directory = join(cwd, downloadPath);
     const original = tree(directory);
     const first = JSON.parse(expect(runSkill(wrapper, cwd, args), 3));
-    const pending = tree(directory);
-    if (first.converted !== 1 || first.remaining !== 1 || Object.keys(pending).length !== 1
+    const pending = Object.fromEntries(Object.entries(tree(directory)).filter(([name]) => !name.includes('/') && name.endsWith('.json')));
+    const output = `${downloadPath}/okf/generated`;
+    if (first.output !== output || first.converted !== 1 || first.remaining !== 1 || Object.keys(pending).length !== 1
       || Object.entries(pending).some(([name, bytes]) => original[name] !== bytes)) throw new Error('Packed skill did not preserve the unconverted item');
     const complete = JSON.parse(expect(runSkill(wrapper, cwd, args), 0));
-    const files = tree(join(cwd, 'contextory-okf/generated'));
+    const files = tree(join(cwd, output));
     const missingEvidence = evidence.filter(value => !Object.values(files).join('\n').includes(value));
-    if (complete.converted !== 1 || complete.remaining !== 0 || readdirSync(directory).length !== 0) throw new Error('Packed skill did not finish the queue');
+    if (complete.output !== output || complete.converted !== 1 || complete.remaining !== 0 || readdirSync(directory).some(name => name.endsWith('.json'))) throw new Error('Packed skill did not finish the queue');
     if (!files['index.md'] || !files['contextory-pack.json']) throw new Error('Packed skill omitted the OKF index or manifest');
     if (missingEvidence.length) throw new Error(`Packed skill omitted synthetic source evidence: ${missingEvidence.join(', ')}`);
     const noOp = JSON.parse(expect(runSkill(wrapper, cwd, args), 0));
-    if (noOp.converted !== 0 || JSON.stringify(tree(join(cwd, 'contextory-okf/generated'))) !== JSON.stringify(files)) throw new Error('Packed skill retry changed an already-converted bundle');
+    if (noOp.converted !== 0 || JSON.stringify(tree(join(cwd, output))) !== JSON.stringify(files)) throw new Error('Packed skill retry changed an already-converted bundle');
   };
   const helpWrapper = copySkill(workspace);
   if (!expect(runSkill(helpWrapper, workspace, ['--help']), 0).includes('--items-per-iteration')) throw new Error('Packed Claude skill wrapper did not launch');

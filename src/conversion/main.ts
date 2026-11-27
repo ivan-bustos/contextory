@@ -19,6 +19,7 @@ try {
     const itemsPerIteration = parseCount('--items-per-iteration'); const iterations = parseCount('--iterations');
     if (itemsPerIteration > 10000 || iterations > 10000) throw new Error();
     const { root, config } = loadDownloadConfig();
+    const output = values.get('--output');
     const controller = new AbortController();
     const stop = (): void => controller.abort();
     process.once('SIGINT', stop); process.once('SIGTERM', stop);
@@ -29,7 +30,7 @@ try {
         // Each batch reacquires both locks and revalidates all inputs.
         await setImmediate();
         if (controller.signal.aborted && result) break;
-        const batch = convertDownloads({ root, config, itemsPerIteration, iterations: 1, output: values.get('--output') ?? 'contextory-okf', signal: controller.signal });
+        const batch = convertDownloads({ root, config, itemsPerIteration, iterations: 1, ...(output === undefined ? {} : { output }), signal: controller.signal });
         result = { ...batch, converted: (result?.converted ?? 0) + batch.converted, iterations: (result?.iterations ?? 0) + batch.iterations };
         process.stderr.write(`Iteration ${result.iterations}: ${result.converted} converted; ${result.remaining} remaining.\n`);
         if (batch.status === 'complete' || controller.signal.aborted) break;

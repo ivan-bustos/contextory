@@ -26,7 +26,7 @@ interface ConversionState {
 export interface ConversionOptions {
   root: string;
   config: DownloadConfig;
-  output: string;
+  output?: string;
   itemsPerIteration: number;
   iterations: number;
   signal?: AbortSignal;
@@ -47,12 +47,13 @@ const hash = (value: unknown): value is string => typeof value === 'string' && /
 function count(value: number): void {
   if (!Number.isSafeInteger(value) || value < 1 || value > 10000) throw new StateError('conversion-limit', 'Items per iteration and iterations must each be an integer from 1 to 10000.');
 }
-function readState(path: string, binding: string, output: string): ConversionState {
-  if (!exists(path)) return { schemaVersion: 1, binding, output, sources: {} };
+function readState(path: string, binding: string, output?: string): ConversionState | undefined {
+  if (!exists(path)) return undefined;
   try {
     const value = JSON.parse(readPrivateFile(path)) as ConversionState;
     if (!value || Object.keys(value).some(key => !['schemaVersion', 'binding', 'output', 'sources'].includes(key))
-      || value.schemaVersion !== 1 || value.binding !== binding || value.output !== output || !value.sources
+      || value.schemaVersion !== 1 || value.binding !== binding || validateRelativePath(value.output) !== value.output
+      || (output !== undefined && value.output !== output) || !value.sources
       || Array.isArray(value.sources) || typeof value.sources !== 'object'
       || !Object.entries(value.sources).every(([id, fingerprint]) => hash(id) && hash(fingerprint))) return fail();
     return value;
@@ -68,9 +69,18 @@ function readArchive(root: string, id: string, fingerprint: string): DownloadEnv
 export function convertDownloads(options: ConversionOptions): ConversionResult {
   count(options.itemsPerIteration); count(options.iterations);
   const root = resolve(options.root); assertSafePath(root, 'directory');
-  const output = validateRelativePath(options.output);
-  const normalizedOutput = portablePathKey(output);
-  if ([options.config.downloadDirectory, 'contextory.config.json'].some(path => pathsOverlap(normalizedOutput, portablePathKey(path)))) throw new StateError('conversion-output', 'Conversion output must not overlap downloads or configuration.');
+  const requested = options.output === undefined ? undefined : validateRelativePath(options.output);
+  // Tracked inputs are individual hash-named .json files directly in the download directory.
+  // Reserve one child for generated output and notes; generic overlapping paths stay disallowed.
+  const defaultOutput = `${options.config.downloadDirectory}/okf`;
+  const checkOutput = (output: string): void => {
+    const normalized = portablePathKey(output);
+    if (pathsOverlap(normalized, 'contextory.config.json')
+      || (output !== defaultOutput && pathsOverlap(normalized, portablePathKey(options.config.downloadDirectory)))) {
+      throw new StateError('conversion-output', 'Conversion output must be separate from downloads or use their reserved okf subdirectory.');
+    }
+  };
+  if (requested !== undefined) checkOutput(requested);
   readDownloadState(root, options.config); // Never initialize a download or infer a provider.
   const directory = join(root, '.contextory', 'conversion-v1');
   const statePath = join(directory, 'state.json');
@@ -79,13 +89,16 @@ export function convertDownloads(options: ConversionOptions): ConversionResult {
   const runLock = new RunLock(runPath);
   const binding = downloadBinding(options.config);
   let converted = 0; let iterations = 0;
-  const result = (remaining: number): ConversionResult => ({ status: remaining === 0 ? 'complete' : 'paused', iterations, converted, remaining, output: `${output}/generated` });
   try {
     return withDownloadLock(root, () => {
       const download = readDownloadState(root, options.config);
       if (download.write) throw new StateError('download-recovery-required', 'The downloader has an unfinished JSON write. Resume it before converting.');
       if (readPrivateFile(join(root, '.contextory', '.gitignore')) !== '*\n') return fail();
-      let state = readState(statePath, binding, output);
+      const existing = readState(statePath, binding, requested);
+      const output = existing?.output ?? requested ?? validateRelativePath(defaultOutput);
+      checkOutput(output);
+      let state: ConversionState = existing ?? { schemaVersion: 1, binding, output, sources: {} };
+      const result = (remaining: number): ConversionResult => ({ status: remaining === 0 ? 'complete' : 'paused', iterations, converted, remaining, output: `${output}/generated` });
       // All tracked inputs must validate, including sources previously removed from the queue.
       const current = new Map(Object.entries(download.tickets).map(([id, record]) => [id, readTrackedEnvelope(root, options.config, id, record)]));
       const committed = new Map(Object.entries(state.sources).map(([id, fingerprint]) => [id, readArchive(root, id, fingerprint)]));
@@ -141,8 +154,9 @@ export function convertDownloads(options: ConversionOptions): ConversionResult {
           }
           options.fault?.('after-archive');
           durableReplace(statePath, `${canonicalJson(next)}\n`, 'checkpoint');
-          state = readState(statePath, binding, output);
-          if (canonicalJson(state) !== canonicalJson(next)) return fail();
+          const saved = readState(statePath, binding, output);
+          if (!saved || canonicalJson(saved) !== canonicalJson(next)) return fail();
+          state = saved;
           options.fault?.('after-receipt');
           for (const [id, envelope] of selected) {
             // Recheck source, retained copy and output immediately before removing only this revision.
