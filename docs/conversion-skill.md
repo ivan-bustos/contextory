@@ -42,10 +42,18 @@ Invoke `/contextory`. It asks for:
 - Number of iterations.
 
 Both are positive integers up to 10000, with no silent defaults. A ticket and its
-comments count as one item. The loop stops early if empty or blocked. The default
-output is `contextory-okf/generated/index.md`; keep human work in
-`contextory-okf/notes`. Existing concepts and indexes are refreshed to connect
-relationships as new batches arrive. No source relationship is guessed.
+comments count as one item. The loop stops early if empty or blocked.
+
+For a new conversion, the helper puts the bundle in the `okf` subdirectory of
+the configured `downloadDirectory`. With `"downloadDirectory": "knowledge"`,
+open `knowledge/okf/generated/index.md` and keep human work in
+`knowledge/okf/notes`. Pending JSON stays directly in `knowledge/`.
+Existing conversions keep their recorded destination when resumed, including
+`contextory-okf/` for older runs. Do not move an existing bundle or change
+`downloadDirectory` to switch destinations.
+
+Existing concepts and indexes are refreshed to connect relationships as new
+batches arrive. No source relationship is guessed.
 
 The helper validates written OKF and links, records converted status durably, and
 then removes the exact downloaded JSON from the queue. An exact source copy remains

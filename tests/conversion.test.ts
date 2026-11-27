@@ -166,7 +166,10 @@ test('offline helper requires both counts, uses no network and rejects extra fla
       const result = run(args); assert.equal(result.status, 2, result.stderr); assert.doesNotMatch(result.stderr, /private-marker|secret/);
     }
     const result = run(['--items-per-iteration', '1', '--iterations', '1']);
-    assert.equal(result.status, 3, result.stderr); assert.equal(JSON.parse(result.stdout).converted, 1);
+    assert.equal(result.status, 3, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { status: 'paused', iterations: 1, converted: 1, remaining: 1, output: 'downloads/okf/generated' });
+    assert.ok(existsSync(join(root, 'downloads/okf/generated/index.md')));
+    assert.equal(readdirSync(join(root, 'downloads')).filter(name => name.endsWith('.json')).length, 1);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 test('skill explicitly requests both limits and keeps /contextory separate from source connectors', () => {
@@ -211,10 +214,19 @@ test('GitHub workspaces convert local queue JSON while a fresh download awaits r
     assert.throws(() => convertDownloads({ ...options, config: moved }), /differs from this configuration/);
     assert.deepEqual(tree(join(root, 'knowledge')), originalDownloads);
     assert.equal(existsSync(join(root, 'knowledge/generated')), false);
-    const converted = convertDownloads({ ...options, iterations: 2 });
-    assert.equal(converted.converted, 2);
+    const { output: legacyOutput, ...defaults } = options;
+    assert.throws(() => convertDownloads({ ...defaults, output: 'knowledge' }));
+    assert.throws(() => convertDownloads({ ...defaults, output: 'knowledge/other' }));
+    const first = convertDownloads(defaults);
+    assert.equal(first.output, 'knowledge/okf/generated');
+    assert.equal(first.remaining, 1);
+    const pending = readdirSync(join(root, 'knowledge')).filter(name => name.endsWith('.json'));
+    assert.equal(pending.length, 1);
+    assert.equal(readFileSync(join(root, 'knowledge', pending[0]!), 'utf8'), originalDownloads[pending[0]!]);
+    assert.equal(convertDownloads(defaults).converted, 1);
+    assert.equal(existsSync(join(root, legacyOutput)), false);
     assert.equal(readFileSync(checkpoint, 'utf8'), before);
-    const output = tree(join(root, 'contextory-okf/generated'));
+    const output = tree(join(root, 'knowledge/okf/generated'));
     parsePortablePack(output);
     for (const ticket of tickets) {
       const concept = parseConcept(output[conceptPath(ticket.identity)]!);
@@ -224,5 +236,32 @@ test('GitHub workspaces convert local queue JSON while a fresh download awaits r
     assert.match(Object.values(output).join('\n'), /Preserve this original comment\./u);
     assert.equal((await runDownload({ root, config: githubConfig, source, mode: 'start' })).unchanged, 2);
     assert.equal(readDownloadStatus(root, githubConfig).pending, 0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+
+test('upgraded helper resumes an existing contextory-okf bundle without moving it or losing contents', async () => {
+  const { root, tickets, options } = await setup(githubConfig);
+  try {
+    const first = convertDownloads(options);
+    assert.equal(first.output, 'contextory-okf/generated');
+    const before = tree(join(root, first.output));
+    parsePortablePack(before);
+    const note = join(root, 'contextory-okf/notes/decision.md');
+    writeFileSync(note, 'Keep this note.\n');
+    assert.throws(() => convertDownloads({ ...options, output: 'knowledge/okf' }));
+    assert.deepEqual(tree(join(root, first.output)), before);
+    assert.equal(readDownloadStatus(root, githubConfig).pending, 1);
+
+    writeFileSync(join(root, 'contextory.config.json'), JSON.stringify(githubConfig));
+    const helper = join(process.cwd(), 'skills/contextory/scripts/run.mjs');
+    const resumed = spawnSync(process.execPath, [helper, '--runtime', process.cwd(), '--items-per-iteration', '1', '--iterations', '1'], { cwd: root, encoding: 'utf8' });
+    assert.equal(resumed.status, 0, resumed.stderr);
+    assert.deepEqual(JSON.parse(resumed.stdout), { status: 'complete', iterations: 1, converted: 1, remaining: 0, output: first.output });
+    const after = tree(join(root, first.output));
+    parsePortablePack(after);
+    for (const ticket of tickets) assert.ok(after[conceptPath(ticket.identity)]);
+    assert.equal(readFileSync(note, 'utf8'), 'Keep this note.\n');
+    assert.equal(existsSync(join(root, 'knowledge/okf')), false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

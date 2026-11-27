@@ -46,14 +46,16 @@ relationships, decisions, completeness or human verification.
    absolute directory. Never run an older removed `inbox` command or download a
    runtime through npx. If unavailable, report that setup blocker without touching
    the downloaded files.
-3. Use `contextory-okf` as the output root unless the user supplies another safe,
-   project-relative directory. Tell the user where output will go. Keep the same
-   destination on later runs. Never select the downloads directory, an existing
-   unrelated bundle, Git metadata or private runtime data as output.
+3. Omit `--output` unless the user supplies another safe project-relative
+   directory. A new conversion uses `<downloadDirectory>/okf` (for example,
+   `knowledge/okf`). An existing conversion keeps its recorded destination,
+   including `contextory-okf` for older runs. Report the actual output path from
+   the result. Never select the download root itself, an unrelated bundle, Git
+   metadata or private runtime data as output.
 4. Run the local helper once, substituting the user's two values and real paths:
 
    ```sh
-   node /absolute/path/to/skills/contextory/scripts/run.mjs --runtime /absolute/path/to/contextory --items-per-iteration 10 --iterations 3 --output contextory-okf
+   node /absolute/path/to/skills/contextory/scripts/run.mjs --runtime /absolute/path/to/contextory --items-per-iteration 10 --iterations 3
    ```
 
    The numbers above are examples, never defaults. The helper implements the loop,
