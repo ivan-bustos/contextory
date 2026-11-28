@@ -109,8 +109,30 @@ writing while a download is running.
 Tickets include title, description, status, dates, comments, relationships,
 attachment links and configured acceptance criteria. Attachment binaries and
 unmapped custom fields are not downloaded. Only visible tickets in scope are
-included. Known sensitive patterns are filtered, but private information can remain
-in prose. Review files before sharing them. This is not a raw Jira backup.
+included. This is not a raw Jira backup.
+
+### What gets redacted
+
+Before saving a freshly read Jira or GitHub ticket, Contextory removes structured
+comment authors and unapproved metadata, and replaces known sensitive values in
+retained text with `[redacted]`. It also drops links that contain detected
+sensitive values. The local filter uses Redactive for additional credential
+formats (including OpenAI, Anthropic, Stripe, AWS temporary access-key IDs and
+JWT-shaped tokens) and validates labeled card numbers with Luhn. With
+libphonenumber-js, it checks labeled phone numbers (for example, `Teléfono:`,
+`WhatsApp:` or `Phone:`); national-format numbers use Colombia as the default.
+It also masks common labeled cédula formats. Bare phone-, card- or cédula-like
+numbers are not masked by these new rules, to avoid erasing ordinary IDs.
+Unsafe structural IDs or detector limits block the ticket rather than writing a
+partly checked copy. Both libraries run in-process, with no extra service.
+
+This is not anonymization. Names and addresses in prose, unlabeled numbers,
+internal identifiers, and unsupported credential formats may remain. Review the
+data before sharing it, including decoded OKF evidence. Upgrading does not erase
+or re-sanitize existing downloads, OKF output, or recovery copies. Previously
+saved tickets only get the new filter when fetched again; an incremental run is
+not a full reimport. If you need a fresh pack under the new rules, use a fresh
+workspace and keep old copies private.
 
 Checkpoints are private under `.contextory/download-v2/`. Keep them for resume.
 Existing files from earlier downloads are not imported, removed or reset; the first

@@ -6,10 +6,12 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import type { SyncSource } from '../src/sync/source.js';
+import { available } from '../src/core/model.js';
 import type { NormalizedTicket } from '../src/core/model.js';
 import { createEvidence } from '../src/core/evidence.js';
 import { validateDownloadConfig } from '../src/download/config.js';
 import { runDownload, readDownloadStatus } from '../src/download/engine.js';
+import { sanitizeDownloadTicket } from '../src/download/sanitize.js';
 import { convertedSourcePath, downloadDirectory, readDownloadState, ticketPath } from '../src/download/store.js';
 import { convertDownloads } from '../src/conversion/engine.js';
 import { parsePortablePack } from '../src/retrieval/archive.js';
@@ -264,4 +266,80 @@ test('upgraded helper resumes an existing contextory-okf bundle without moving i
     assert.equal(readFileSync(note, 'utf8'), 'Keep this note.\n');
     assert.equal(existsSync(join(root, 'knowledge/okf')), false);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('download redacts new patterns before queue, portable evidence and conversion recovery writes', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'contextory-private-fixture-')));
+  try {
+    const secret = 'sk-proj-' + 'FAKEfixtureOnly0123456789'.repeat(2);
+    const phone = '+57 321 555 0135';
+    const cedula = '91.234.567';
+    const original = ticket();
+    assert.ok('items' in original.comments);
+    const comment = original.comments.items[0]!;
+    const input: NormalizedTicket = {
+      ...original,
+      description: { state: 'available', value: { format: 'markdown', text: `DEMO-3126. **Teléfono:** ${phone}\n${secret}` } },
+      comments: { state: 'complete', items: [{ ...comment, body: { state: 'available', value: { format: 'plain', text: `Cédula: ${cedula}. El pedido sigue abierto.` } } }] },
+    };
+    const source: SyncSource = {
+      id: config.provider.name, instance: config.provider.instance,
+      discover: async () => ({ items: [{ identity: input.identity }], nextCursor: null, complete: true }),
+      read: async () => input,
+    };
+    const assertClean = (value: string) => {
+      for (const sensitive of [secret, phone, cedula]) assert.ok(!value.includes(sensitive));
+      for (const retained of ['[redacted]', 'DEMO-3126', 'El pedido sigue abierto']) assert.ok(value.includes(retained));
+    };
+    await runDownload({ root, config, source, mode: 'start' });
+    assertClean(Object.values(tree(join(root, 'downloads'))).join('\n'));
+    const converted = convertDownloads({ root, config, itemsPerIteration: 1, iterations: 1 });
+    assert.equal(converted.converted, 1);
+    const files = tree(join(root, converted.output!));
+    assertClean(Object.entries(files).filter(([path]) => path.endsWith('.md')).map(([, value]) => value).join('\n'));
+    assertClean(Object.entries(files).filter(([path]) => path.startsWith('evidence/')).map(([, value]) => Buffer.from(JSON.parse(value).content, 'base64').toString('utf8')).join('\n'));
+    assertClean(Object.values(tree(downloadDirectory(root))).join('\n'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('local detectors mask labeled Colombian data and newer credential formats without masking ordinary identifiers', () => {
+  const apiKey = 'sk-proj-' + 'FAKEfixtureOnly0123456789'.repeat(2);
+  const anthroKey = 'sk-ant-api03-' + 'FakeExample4567'.repeat(3);
+  const stripeKey = 'sk_test_' + 'FakeExample4567'.repeat(2);
+  const jwt = ['eyJhbGciOiJIUzI1NiJ9', 'ZmljdGlvbmFs', 'fake_signature'].join('.');
+  const sensitive = [apiKey, anthroKey, stripeKey, jwt, '+57 321 555 0135', '320 555 0136', '91.234.567', '4111 1111 1111 1111'];
+  const controls = ['Order ID: 321 555 0135', 'Build ID: 91234567', 'Reference: 4111111111111111', 'DEMO-3126', 'version 2026.11.27', 'Basic authentication is supported.'];
+  const text = [
+    '🧪 ' + [apiKey, anthroKey, stripeKey, jwt].join(' '),
+    '**Teléfono:** +57 321 555 0135',
+    'Mobile number: 320 555 0136',
+    'Cédula de ciudadanía nro. 91.234.567',
+    'Tarjeta de crédito: 4111 1111 1111 1111',
+    ...controls,
+  ].join('\n');
+  const clean = sanitizeDownloadTicket({ ...ticket(), description: available({ format: 'markdown' as const, text }) });
+  assert.equal(clean.description.state, 'partial');
+  assert.equal(clean.vendorMetadata.downloadSanitization, 'known-patterns-v2');
+  assert.ok('value' in clean.description);
+  const retained = clean.description.value.text;
+  for (const span of sensitive) assert.ok(!retained.includes(span));
+  for (const control of controls) assert.ok(retained.includes(control));
+  assert.equal(retained.match(/\[redacted\]/gu)?.length, sensitive.length);
+  assert.deepEqual(sanitizeDownloadTicket(clean), clean);
+});
+
+test('new credential detectors drop sensitive links and block unsafe structural identities without exposing values', () => {
+  const key = 'sk-proj-' + 'FAKEfixtureOnly0123456789'.repeat(2);
+  const url = 'https://example.com/export/%73' + key.slice(1);
+  const safe = 'https://example.com/releases/2026.11.27';
+  const source = { ...ticket(), sourceUrls: [{ url }, { url: safe }], description: available({ format: 'plain' as const, text: url }) };
+  const clean = sanitizeDownloadTicket(source);
+  assert.deepEqual(clean.sourceUrls, [{ url: safe }]);
+  assert.ok(!JSON.stringify(clean).includes(url));
+  assert.throws(() => sanitizeDownloadTicket(ticket(key)), error => error instanceof Error && /unsafe identity or content/.test(error.message) && !error.message.includes(key));
+});
+
+test('redaction scan limits reject oversized fields instead of accepting partly scanned content', () => {
+  const description = available({ format: 'plain' as const, text: 'x'.repeat(1_000_001) });
+  assert.throws(() => sanitizeDownloadTicket({ ...ticket(), description }), /unsafe identity or content/);
 });

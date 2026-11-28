@@ -4,7 +4,7 @@ import { assertNormalizedTicket } from '../core/validation.js';
 import { renderNormalizedBundle } from '../export/normalized.js';
 import { assertSafeOutputContent, OutputError } from '../output/policy.js';
 
-const redacted = '[redacted]';
+import { MAX_REDACTION_TEXT, redactAdditional, REDACTED as redacted } from './additional-redaction.js';
 const diagnostic = { code: 'download-redacted', message: 'Known sensitive fields or credential patterns were removed before download.' };
 const email = /[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9.-]*[A-Z0-9])?\.[A-Z]{2,}/giu;
 const sensitiveParameter = /(?:access[_-]?token|refresh[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|authorization|cookie|signature|sig|secret|email|phone|address|account[_-]?id|x-amz-signature)\s*=/iu;
@@ -13,28 +13,35 @@ function fail(): never {
   throw new OutputError('unsafe-content', 'Download contains unsafe identity or content; no source values are displayed.', 'credential-shaped-text', 'generated-document');
 }
 
+function additional(text: string): string {
+  // Detector failures or scan limits must not leave partially scanned source on disk.
+  try { return redactAdditional(text); } catch { fail(); }
+}
+
 function filterText(text: string): string {
+  if (text.length > MAX_REDACTION_TEXT) fail();
   // Do not reinterpret Markdown escapes in safe links. The exporter owns the
   // final syntax-aware check; decoded suspicious URLs are removed in full.
   let result = text.replace(/\bhttps?:\/\/[^\s<>"')\]]+/giu, url => {
     let decoded = url;
     for (let i = 0; i < 3; i++) { try { const next = decodeURIComponent(decoded); if (next === decoded) break; decoded = next; } catch { break; } }
-    return sensitiveParameter.test(decoded) || /https?:\/\/[^/]*@/iu.test(decoded) || new RegExp(email.source, 'iu').test(decoded) ? redacted : url;
+    const containsEmailOrUserinfo = decoded.includes('@')
+      && (/https?:\/\/[^/]*@/iu.test(decoded) || new RegExp(email.source, 'iu').test(decoded));
+    return sensitiveParameter.test(decoded) || containsEmailOrUserinfo || additional(decoded) !== decoded ? redacted : url;
   });
   result = result.replace(/-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z ]+ )?PRIVATE KEY-----|$)/giu, redacted)
     .replace(/\bAuthorization\s*[:=]\s*["']?\s*(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.\-]+/giu, redacted)
     .replace(/\bBearer\s+[A-Za-z0-9+/_=.\-]{8,}/giu, redacted)
     .replace(/\bBasic\s+([A-Za-z0-9+/_=-]{8,})/giu, (match, token: string) => Buffer.from(token, 'base64').includes(0x3a) || !/^[A-Za-z]+(?:-[A-Za-z]+)*$/u.test(token) ? redacted : match)
     .replace(/(?:["']?(?:access[_-]?token|refresh[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|authorization|cookie|set[_-]?cookie)["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s`,;}]+)/giu, redacted)
-    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16})\b/gu, redacted)
-    .replace(email, redacted);
-  return result;
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16})\b/gu, redacted);
+  return additional(result.includes('@') ? result.replace(email, redacted) : result);
 }
 
 /** Only non-personal adapter metadata needed for navigation/classification. */
 function metadata(value: unknown): Record<string, unknown> {
   if (!object(value)) return {};
-  const result: Record<string, unknown> = { downloadSanitization: 'known-patterns-v1' };
+  const result: Record<string, unknown> = { downloadSanitization: 'known-patterns-v2' };
   for (const group of ['project', 'issueType', 'statusCategory']) {
     const source = value[group];
     if (!object(source)) continue;
