@@ -343,3 +343,10 @@ test('redaction scan limits reject oversized fields instead of accepting partly 
   const description = available({ format: 'plain' as const, text: 'x'.repeat(1_000_001) });
   assert.throws(() => sanitizeDownloadTicket({ ...ticket(), description }), /unsafe identity or content/);
 });
+
+test('download masks labeled cédulas with Markdown escapes and preserves ordinary dotted identifiers', () => {
+  const text = 'Cédula: 91\\.234\\.567\\. Cédula nro\\. \\# 81\\.234\\.567\\. Pedido: 71\\.234\\.567\\.';
+  const clean = sanitizeDownloadTicket({ ...ticket(), description: available({ format: 'markdown' as const, text }) });
+  assert.ok('value' in clean.description);
+  assert.equal(clean.description.value.text, 'Cédula: [redacted]\\. Cédula nro\\. \\# [redacted]\\. Pedido: 71\\.234\\.567\\.');
+});

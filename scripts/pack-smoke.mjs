@@ -179,6 +179,23 @@ registerHooks({resolve(specifier, context, next) { if (/(?:^contextory-(?:jira|g
     testConversion(jira, 'tickets', ['Packed synthetic requirement', 'Synthetic comment evidence', 'https://example.invalid/comment']);
     const afterSkill = JSON.parse(jiraRun(['start', '--verbose', '--json'], 3, customEnv));
     if (afterSkill.downloaded !== 0 || afterSkill.pending !== 0) throw new Error('Jira requeued or failed on archived JSON after conversion');
+    const jiraRedaction = join(temporary, 'jira-redaction'); mkdirSync(jiraRedaction);
+    writeFileSync(join(jiraRedaction, 'contextory.config.json'), JSON.stringify({ ...jiraConfig, limits: { pageSize: 1, maxTickets: 10 } }));
+    const imported = JSON.parse(expect(launch(jiraEntry, jiraRedaction, ['start', '--json'], { ...env, CTY_PACK_JIRA_REDACTION: '1' }), 0));
+    if (imported.downloaded !== 2) throw new Error('Jira ADF redaction fixture did not import both items');
+    const checkRedaction = (label, records) => {
+      if (!records.length) throw new Error(`Missing Jira redaction fixture at ${label}`);
+      const text = records.join('\n').replace(/\\+/g, '');
+      if (['91.234.567', '81.234.567'].some(value => text.includes(value))) throw new Error(`Jira ADF cédula retained at ${label}`);
+      if (!text.includes('[redacted]') || !text.includes('71.234.567') || !text.includes('Comment remains')) throw new Error(`Jira ADF redaction lost ordinary content at ${label}`);
+    };
+    checkRedaction('pending queue', Object.values(tree(join(jiraRedaction, 'tickets'))));
+    testConversion(jiraRedaction, 'tickets', ['Comment remains']);
+    const redactedBundle = tree(join(jiraRedaction, 'tickets/okf/generated'));
+    checkRedaction('OKF Markdown', Object.entries(redactedBundle).filter(([path]) => path.endsWith('.md')).map(([, text]) => text));
+    checkRedaction('portable evidence', Object.entries(redactedBundle).filter(([path]) => path.startsWith('evidence/')).map(([, text]) => Buffer.from(JSON.parse(text).content, 'base64').toString('utf8')));
+    checkRedaction('private recovery', Object.values(tree(join(jiraRedaction, '.contextory/download-v2/converted'))));
+    console.log('Verified Jira ADF cédula redaction in queue, OKF, portable evidence, and private recovery.');
     console.log('Verified isolated Jira install, checkpoint resume and offline packed skill.');
   }
 
