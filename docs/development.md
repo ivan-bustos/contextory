@@ -1,39 +1,42 @@
-# Development
+# Develop and test Contextory
 
-Use Node.js 24 LTS and npm in the Contextory checkout:
+Use Node.js 24+ and npm in the core checkout:
 
 ```sh
 npm ci --ignore-scripts
 npm run check
 ```
 
-`check` runs lint, strict type checks, build/tests and a locally packed CLI smoke
-test. Tests use synthetic data and mocked Jira; no Jira or AI credentials are
-needed. CI runs the same checks on Linux, macOS and Windows. Passing these checks
-does not verify access to a real Jira account.
-
-To run directly from source:
+`check` runs lint, type checks, tests and a packed-core smoke test. CI runs the
+core checks on Linux, macOS, and Windows. Tests do not require source or AI
+credentials. For local CLI help from a checkout:
 
 ```sh
 npm run build
 node dist/cli/main.js --help
 ```
 
-From a different project, use the absolute path to that built entry point.
-Pulling source does not rebuild `dist`. Packaging is optional: run `npm run build`
-then `npm pack --ignore-scripts`, and reinstall the resulting archive if using an
-installed CLI. The package is private and unpublished.
+## Test the installed GitHub alpha
 
-## Code
+[Build matching tarballs](connector-packages.md#build-a-pair-of-tarballs), then
+run this command from core using the absolute path to the GitHub tarball:
 
-- `src/cli/main.ts`: the three commands, output and process signals.
-- `src/download/`: config, durable downloads, timestamps, conversion status and sanitization.
-- `schemas/`: bundled configuration/download contracts and synthetic examples.
-- `src/schema/validation.ts`: offline runtime schema enforcement.
-- `src/connectors/jira/`: authentication, reads and incremental discovery.
-- `tests/cli-download.test.ts`, `tests/download-*.test.ts`: download regressions.
+```sh
+CONTEXTORY_TEST_GITHUB_TARBALL=/path/to/contextory-github-0.1.0-alpha.1.tgz npm run pack:check
+```
 
-Keep the public interface limited to `validate-config`, `start` and `resume`.
-Retain source and filesystem safety checks when simplifying internals. Configuration
-examples, help, tests and downloaded-file metadata must agree. Do not modify
-synthetic Markdown fixtures merely because they look like documentation.
+The smoke suite installs both tarballs, exercises the actual CLI and converter,
+and replays synthetic GitHub responses. It does not verify a real token or
+repository permissions. The older, version-matched Jira release line can also
+test its connector by setting `CONTEXTORY_TEST_JIRA_TARBALL`.
+
+## Code map
+
+- `src/cli/`: CLI, output and process signals.
+- `src/download/`: configuration, checkpoints, local redaction and downloads.
+- `src/conversion/`: offline conversion and replay.
+- `schemas/`: bundled validation schemas and synthetic examples.
+- `tests/` and `scripts/pack-smoke.mjs`: regressions and installed-package checks.
+
+Keep the supported CLI limited to `validate-config`, `start`, and `resume`.
+Do not weaken source or filesystem safety checks.

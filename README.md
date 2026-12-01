@@ -1,66 +1,77 @@
 # Contextory
 
-Save Jira tickets or GitHub issues as local JSON files you can read, search, or
-process later. Contextory runs the commands, saves the files, and remembers where
-a download stopped. The connector talks to Jira or GitHub. Contextory does not
-modify your source. The separate offline skill converts downloaded JSON to OKF.
+Download GitHub issues to local JSON, then optionally turn that JSON into Open
+Knowledge Format (OKF) files. Contextory handles the local workspace and
+checkpoints. The GitHub connector makes the read-only requests to GitHub.
 
-## 1. Choose one connector
+## GitHub alpha: start here
 
-| Where is your work? | Install this with Contextory |
-| --- | --- |
-| Jira Cloud | [contextory-jira](https://github.com/ivan-bustos/contextory-jira) |
-| GitHub Issues | [contextory-github](https://github.com/ivan-bustos/contextory-github) |
+You need Node.js 24 or newer, both matching alpha tarballs, and a GitHub
+fine-grained personal access token for the repository you want to import.
+Give the token **Issues: Read**; GitHub includes read access to repository
+metadata. Use a new workspace and install exactly one connector per workspace.
 
-Install **exactly one** connector per workspace. To use both providers, make
-two separate workspace folders and install a different connector in each.
-
-## 2. Install
-
-You need Node.js 24 or newer and two package files (`.tgz`): Contextory itself
-and your connector. Both packages are private and unpublished. If you don't
-have the files yet, [build them from the two local checkouts](docs/connector-packages.md#build-a-pair-of-tarballs).
-
-In your workspace folder, install the two files in one command. This example
-assumes both files are in that folder:
+**1. Install both files.** Run this in a workspace containing both tarballs.
 
 ```sh
-npm install --save-exact --ignore-scripts ./contextory-0.0.0.tgz ./contextory-jira-0.1.0.tgz
+npm install --save-exact --ignore-scripts ./contextory-0.1.0-alpha.1.tgz ./contextory-github-0.1.0-alpha.1.tgz
 ```
 
-For GitHub, use `./contextory-github-0.1.0.tgz` in place of the Jira file.
+Installing may need registry access for dependencies. Neither private alpha
+package is installed by name. Maintainers can also
+[build both files from source](docs/connector-packages.md#build-a-pair-of-tarballs).
 
-## 3. Configure and run
+**2. Create `contextory.config.json`.** Replace `owner/repository` with your
+repository. Keep the same `instance` and download path when resuming.
 
-Create `contextory.config.json` in the same folder. Copy the example and follow
-the credential instructions for [Jira](https://github.com/ivan-bustos/contextory-jira#configure)
-or [GitHub](https://github.com/ivan-bustos/contextory-github#configure). Set
-`"downloadDirectory": "knowledge"` for a neutral folder name, or choose another
-workspace-relative path. Keep your token out of that file and out of Git.
+```json
+{
+  "schemaVersion": 2,
+  "provider": {
+    "name": "github",
+    "instance": "my-stories",
+    "scope": { "kind": "repository", "value": "owner/repository" }
+  },
+  "downloadDirectory": "knowledge"
+}
+```
+
+Set `CONTEXTORY_GITHUB_TOKEN` in the environment of your terminal, ideally via a
+password manager. In Bash, you can enter it without echoing it or recording it in
+shell history:
+
+```bash
+read -rsp 'GitHub token: ' CONTEXTORY_GITHUB_TOKEN; printf '\n'
+export CONTEXTORY_GITHUB_TOKEN
+```
+
+Do not put the token in the JSON, command arguments, or Git. Contextory does not
+load `.env` files.
+
+**3. Import issues.**
 
 ```sh
 npm exec --offline -- contextory validate-config
 npm exec --offline -- contextory start
 ```
 
-`validate-config` checks your setup without contacting Jira or GitHub. `start`
-does contact the provider and saves JSON in the folder you chose in
-`downloadDirectory`. The npm `--offline` flag tells npm to use your local
-installation; it does not make the download itself offline.
+Validation only checks the local setup. `start` contacts GitHub and saves
+normalized JSON under `knowledge/`. The npm `--offline` flag just ensures npm
+uses the installed CLI. For interrupted imports, run
+`npm exec --offline -- contextory resume --verbose`. Run `start` again to check
+for changes; unchanged files are not rewritten. Keep both `knowledge/` and
+`.contextory/` out of Git if the data is private, and keep them together with the
+configuration to resume.
 
-## Pick up where you left off
+**4. (Optional) Convert to OKF.** Use the
+[offline converter or Claude Code skill](docs/conversion-skill.md). With the
+configuration above, start reading at `knowledge/okf/generated/index.md`.
 
-If a run stops or some items fail, keep your JSON files and the private
-`.contextory/` folder, then run:
+## More information
 
-```sh
-npm exec --offline -- contextory resume --verbose
-```
-
-Use `start` again to check for changes. Unchanged JSON files are not rewritten.
-Keep the download directory and `.contextory/` out of Git if the content is
-private.
-
-- [Turn downloaded JSON into OKF with Claude Code](docs/conversion-skill.md)
-- [Install, upgrade, and test the packages](docs/connector-packages.md)
-- [Configuration options, output formats, and troubleshooting](docs/download-reference.md)
+- [What gets imported, configured, and redacted](docs/download-reference.md).
+  Redaction is pattern-based, not anonymization; review output before sharing it.
+- [Package compatibility, upgrading and source builds](docs/connector-packages.md).
+  The existing Jira connector is maintained separately and is not paired with
+  this GitHub alpha. Keep your existing Jira workspace and version pair intact.
+- [JSON schemas](docs/json-schemas.md) · [Contributing and tests](docs/development.md).

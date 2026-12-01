@@ -8,14 +8,14 @@ Contextory bundles two JSON Schema Draft 2020-12 files:
 The [configuration example](../schemas/examples/contextory.config.json) uses placeholder
 Jira settings. The [download example](../schemas/examples/downloaded-ticket.json)
 contains synthetic, sanitized data with a comment and a relationship. Neither
-contains credentials. Keep Jira credentials in environment variables as described
+contains credentials. Keep source credentials in environment variables as described
 in the [README](../README.md).
 
 ## Validation
 
 `contextory validate-config` checks the configuration schema, then the existing
 configuration and local-path rules. `start` and `resume` perform the same validation.
-These checks do not verify credentials, Jira permissions or whether the scope exists.
+These checks do not verify credentials, source permissions or whether the scope exists.
 
 Every new or updated downloaded envelope is schema-checked before its write journal
 or JSON file is saved. Invalid data leaves the ticket pending and preserves an
@@ -25,7 +25,7 @@ checkpoints and filesystem safety have additional runtime checks.
 Validation uses the bundled files offline. Their `$id` URLs identify the schemas;
 the CLI does not fetch those URLs. For other validators, select Draft 2020-12 and
 enable `date-time` format validation. A schema pass alone does not prove source
-authenticity, hash correctness, safe paths, valid Jira access or absence of secrets.
+authenticity, hash correctness, safe paths, valid source access or absence of secrets.
 
 Associate the schema externally in your editor. Do not add `$schema` to the config
 or downloaded JSON: those documents reject unknown top-level properties. For example,
@@ -39,7 +39,7 @@ in VS Code workspace settings, with a source checkout beside the project:
       "url": "../contextory/schemas/contextory.config.schema.json"
     },
     {
-      "fileMatch": ["/downloads/jira/*.json"],
+      "fileMatch": ["/knowledge/*.json"],
       "url": "../contextory/schemas/contextory.download.schema.json"
     }
   ]
@@ -62,11 +62,10 @@ and reason. The [`/contextory` skill](conversion-skill.md) changes only
 durable OKF output, then safely removes that exact queue JSON. The downloader honors
 the retained converted status and requeues updated source revisions. Conversion and
 download writes are locked against overlap. Do not edit statuses by hand. Sanitized
-fields can be marked partial; this format is not a raw Jira backup.
+fields can be marked partial; this format is not a raw source backup.
 
-The configuration currently supports Jira Cloud and the synthetic
-`storyboard-fixture` provider only. A generic downloaded identity does not imply
-support for another live provider. Nested normalized data allows some extension
+The schema describes GitHub Issues and Jira Cloud configuration. This alpha
+is packaged for GitHub; the synthetic `storyboard-fixture` is test-only. Nested normalized data allows some extension
 properties, but sanitization removes unapproved metadata before saving.
 
 The schemas describe the current version 2 contract. Runtime checks remain
