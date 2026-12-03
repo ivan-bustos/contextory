@@ -4,9 +4,9 @@ Download GitHub issues to local JSON, then optionally turn that JSON into Open
 Knowledge Format (OKF) files. Contextory handles the local workspace and
 checkpoints. The GitHub connector makes the read-only requests to GitHub.
 
-## GitHub alpha: start here
+## GitHub beta: start here
 
-You need Node.js 24 or newer, both matching alpha tarballs, and a GitHub
+You need Node.js 24 or newer, both matching beta tarballs, and a GitHub
 fine-grained personal access token for the repository you want to import.
 Give the token **Issues: Read**; GitHub includes read access to repository
 metadata. Use a new workspace and install exactly one connector per workspace.
@@ -14,11 +14,11 @@ metadata. Use a new workspace and install exactly one connector per workspace.
 **1. Install both files.** Run this in a workspace containing both tarballs.
 
 ```sh
-npm install --save-exact --ignore-scripts ./contextory-0.1.0-alpha.1.tgz ./contextory-github-0.1.0-alpha.1.tgz
+npm install --save-exact --ignore-scripts ./contextory-1.0.0-beta.1.tgz ./contextory-github-1.0.0-beta.1.tgz
 ```
 
-Installing may need registry access for dependencies. Neither private alpha
-package is installed by name. Maintainers can also
+Install these private beta packages from the paired tarballs, not by name.
+Installing may need registry access for public dependencies. Maintainers can also
 [build both files from source](docs/connector-packages.md#build-a-pair-of-tarballs).
 
 **2. Create `contextory.config.json`.** Replace `owner/repository` with your
@@ -73,5 +73,5 @@ configuration above, start reading at `knowledge/okf/generated/index.md`.
   Redaction is pattern-based, not anonymization; review output before sharing it.
 - [Package compatibility, upgrading and source builds](docs/connector-packages.md).
   The existing Jira connector is maintained separately and is not paired with
-  this GitHub alpha. Keep your existing Jira workspace and version pair intact.
+  this GitHub beta. Keep your existing Jira workspace and version pair intact.
 - [JSON schemas](docs/json-schemas.md) · [Contributing and tests](docs/development.md).

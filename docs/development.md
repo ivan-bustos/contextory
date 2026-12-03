@@ -16,13 +16,13 @@ npm run build
 node dist/cli/main.js --help
 ```
 
-## Test the installed GitHub alpha
+## Test the installed GitHub beta
 
 [Build matching tarballs](connector-packages.md#build-a-pair-of-tarballs), then
 run this command from core using the absolute path to the GitHub tarball:
 
 ```sh
-CONTEXTORY_TEST_GITHUB_TARBALL=/path/to/contextory-github-0.1.0-alpha.1.tgz npm run pack:check
+CONTEXTORY_TEST_GITHUB_TARBALL=/path/to/contextory-github-1.0.0-beta.1.tgz npm run pack:check
 ```
 
 The smoke suite installs both tarballs, exercises the actual CLI and converter,

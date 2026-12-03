@@ -8,7 +8,7 @@ JSON into the queue or run downloads and conversion at the same time.
 
 ## Run without Claude Code
 
-With the alpha installed in the workspace:
+With the beta installed in the workspace:
 
 ```sh
 node node_modules/contextory/skills/contextory/scripts/run.mjs --items-per-iteration 3 --iterations 1

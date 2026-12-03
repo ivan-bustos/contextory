@@ -1,6 +1,6 @@
 # Contextory download reference
 
-Start with the [GitHub alpha quickstart](../README.md#github-alpha-start-here).
+Start with the [GitHub beta quickstart](../README.md#github-beta-start-here).
 Run the CLI from the workspace containing `contextory.config.json`.
 
 ## GitHub settings and coverage
@@ -36,7 +36,7 @@ the run; the active ticket read finishes before the time limit is checked again.
 
 ## Existing Jira installations
 
-The GitHub alpha is not an upgrade for a Jira workspace. For the existing
+The GitHub beta is not an upgrade for a Jira workspace. For the existing
 version pair, use the [Jira connector instructions](https://github.com/ivan-bustos/contextory-jira#configure)
 and [compatibility table](connector-packages.md#compatibility-and-upgrades).
 Jira-specific options include `provider.acceptanceCriteriaField` (such as

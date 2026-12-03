@@ -64,7 +64,7 @@ the retained converted status and requeues updated source revisions. Conversion 
 download writes are locked against overlap. Do not edit statuses by hand. Sanitized
 fields can be marked partial; this format is not a raw source backup.
 
-The schema describes GitHub Issues and Jira Cloud configuration. This alpha
+The schema describes GitHub Issues and Jira Cloud configuration. This beta
 is packaged for GitHub; the synthetic `storyboard-fixture` is test-only. Nested normalized data allows some extension
 properties, but sanitization removes unapproved metadata before saving.
 
