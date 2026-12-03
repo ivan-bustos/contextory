@@ -1,0 +1,49 @@
+{
+  "name": "contextory",
+  "version": "1.0.0-beta.1",
+  "private": true,
+  "type": "module",
+  "description": "Download source content as durable JSON with a single connector",
+  "scripts": {
+    "build": "node scripts/clean.mjs dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.core-tests.json --noEmit",
+    "lint": "node scripts/lint.mjs",
+    "test": "npm run build && node scripts/clean.mjs dist-tests && tsc -p tsconfig.core-tests.json && node scripts/test.mjs",
+    "pack:check": "npm run build && node scripts/pack-smoke.mjs",
+    "check": "npm run lint && npm run typecheck && npm test && npm run pack:check",
+    "test:connectors": "npm run build && node scripts/clean.mjs dist-tests && tsc && node scripts/test.mjs",
+    "bundle:connector": "node scripts/bundle-connector.mjs"
+  },
+  "dependencies": {
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "libphonenumber-js": "1.13.17",
+    "redactive": "0.1.0",
+    "remark-gfm": "4.0.1",
+    "remark-parse": "11.0.0",
+    "unified": "11.0.5",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.1",
+    "typescript": "5.9.3"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "contextory": "dist/cli/main.js"
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "schemas/**/*.json",
+    "README.md",
+    "docs/**/*.md",
+    "skills/contextory/**/*.md",
+    "skills/contextory/**/*.mjs"
+  ],
+  "exports": {
+    "./connector-sdk": "./dist/connector-sdk.js"
+  }
+}

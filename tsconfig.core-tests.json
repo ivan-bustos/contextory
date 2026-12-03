@@ -1,0 +1,33 @@
+{
+  "extends": "./tsconfig.json",
+  "exclude": [
+    "tests/adapter-conformance-fixtures.ts",
+    "tests/adapter-conformance.test.ts",
+    "tests/basic-prose-policy.test.ts",
+    "tests/cli-download.test.ts",
+    "tests/cli-jira.test.ts",
+    "tests/cli-progress.test.ts",
+    "tests/content-policy-regression.test.ts",
+    "tests/download-engine.test.ts",
+    "tests/jira-auth-diagnostics.test.ts",
+    "tests/download-sanitize.test.ts",
+    "tests/evidence-archive.test.ts",
+    "tests/export-snapshot.test.ts",
+    "tests/github-download.test.ts",
+    "tests/jira-discovery.test.ts",
+    "tests/jira-incremental-source.test.ts",
+    "tests/jira-incremental.test.ts",
+    "tests/jira-normalization.test.ts",
+    "tests/jira-relationships.test.ts",
+    "tests/jira-sync-activity.test.ts",
+    "tests/jira-token-credential.test.ts",
+    "tests/jira-token-session.test.ts",
+    "tests/jira-transport.test.ts",
+    "tests/json-schema.test.ts",
+    "tests/normalized-export.test.ts",
+    "tests/normalized-fixture.ts",
+    "tests/phase-one-jira.test.ts",
+    "tests/retrieval.test.ts",
+    "tests/sync.test.ts"
+  ]
+}

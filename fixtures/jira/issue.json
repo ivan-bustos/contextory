@@ -1,0 +1,49 @@
+{
+  "id": "10001",
+  "key": "DEMO-7",
+  "self": "https://example.atlassian.net/rest/api/3/issue/10001",
+  "fields": {
+    "summary": "Retain requirements, 日本語 and 🐙",
+    "description": {
+      "version": 1,
+      "type": "doc",
+      "content": [
+        { "type": "heading", "attrs": { "level": 2 }, "content": [{ "type": "text", "text": "Source facts" }] },
+        { "type": "paragraph", "content": [
+          { "type": "text", "text": "Keep café / 日本語 / 🐙 and " },
+          { "type": "text", "text": "links", "marks": [{ "type": "link", "attrs": { "href": "https://example.com/spec?q=one&view=full" } }] },
+          { "type": "text", "text": "." }
+        ] },
+        { "type": "bulletList", "content": [
+          { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Preserve IDs", "marks": [{ "type": "strong" }] }] }] },
+          { "type": "listItem", "content": [
+            { "type": "paragraph", "content": [{ "type": "text", "text": "Preserve detail" }] },
+            { "type": "orderedList", "attrs": { "order": 3 }, "content": [
+              { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Nested requirement" }] }] }
+            ] }
+          ] }
+        ] },
+        { "type": "table", "content": [
+          { "type": "tableRow", "content": [
+            { "type": "tableHeader", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Input" }] }] },
+            { "type": "tableHeader", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Result" }] }] }
+          ] },
+          { "type": "tableRow", "content": [
+            { "type": "tableCell", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "a | b" }] }] },
+            { "type": "tableCell", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Unicode ✓" }] }] }
+          ] }
+        ] },
+        { "type": "codeBlock", "attrs": { "language": "ts" }, "content": [{ "type": "text", "text": "const sample = `code`;\n// preserve whitespace\n  return \"✓\";" }] },
+        { "type": "blockquote", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Evidence is not verification." }] }] }
+      ]
+    },
+    "customfield_10042": { "type": "doc", "version": 1, "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "All source links and comment IDs survive." }] }] },
+    "status": { "id": "3", "name": "In Progress", "statusCategory": { "id": 4, "key": "indeterminate", "name": "In Progress" } },
+    "created": "2026-10-01T08:30:00.000+0000",
+    "updated": "2026-10-07T17:45:12.123-0430",
+    "project": { "id": "10100", "key": "DEMO", "name": "Synthetic demo", "self": "https://example.atlassian.net/rest/api/3/project/10100" },
+    "issuetype": { "id": "10002", "name": "Story", "subtask": false },
+    "attachment": [{ "id": "20001", "filename": "requirements.pdf", "mimeType": "application/pdf", "size": 1234, "created": "2026-10-06T09:00:00.000+0000", "content": "https://example.atlassian.net/rest/api/3/attachment/content/20001" }],
+    "comment": { "startAt": 0, "maxResults": 1, "total": 8, "comments": [{ "id": "30001", "body": "This embedded page is incomplete." }] }
+  }
+}

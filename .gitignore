@@ -1,0 +1,9 @@
+node_modules/
+dist/
+dist-tests/
+.contextory/
+.env
+.env.*
+*.tgz
+
+/connector-bundles/

@@ -1,0 +1,289 @@
+[
+  {
+    "identity": {
+      "connector": "jira",
+      "instance": "https://acme.atlassian.net",
+      "immutableId": "10001"
+    },
+    "kind": "epic",
+    "title": "Launch context search",
+    "body": "Deliver searchable, evidence-backed project context.",
+    "project": "SEARCH",
+    "sourceStatus": "In Progress",
+    "resource": "https://acme.atlassian.net/browse/SEARCH-1",
+    "vendorMetadata": {
+      "key": "SEARCH-1",
+      "fields": {
+        "issuetype": {
+          "id": "10000",
+          "name": "Epic"
+        },
+        "customfield_10014": null
+      }
+    }
+  },
+  {
+    "identity": {
+      "connector": "jira",
+      "instance": "https://acme.atlassian.net",
+      "immutableId": "10002"
+    },
+    "kind": "ticket",
+    "title": "Index ticket evidence",
+    "description": "Import issue comments without losing source provenance.",
+    "body": "Keep the existing comment timestamps and author IDs.[^api-docs]\n\n[^api-docs]: API source documentation\n\n```text\n[This example is not a link](/not-a-concept.md)\n```",
+    "project": "SEARCH",
+    "sourceStatus": "Doing",
+    "resource": "https://acme.atlassian.net/browse/SEARCH-2",
+    "sources": [
+      {
+        "id": "api-docs",
+        "resource": "https://example.test/docs/comments",
+        "title": "Comment API"
+      }
+    ],
+    "relations": [
+      {
+        "kind": "Part of epic",
+        "target": {
+          "connector": "jira",
+          "instance": "https://acme.atlassian.net",
+          "immutableId": "10001"
+        }
+      },
+      {
+        "kind": "Depends on cross-project evidence",
+        "target": {
+          "connector": "linear",
+          "instance": "workspace-immutable-7",
+          "immutableId": "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+        }
+      }
+    ],
+    "vendorMetadata": {
+      "key": "SEARCH-2",
+      "fields": {
+        "status": {
+          "name": "Doing"
+        },
+        "customfield_2042": {
+          "nested": [
+            "preserve",
+            42,
+            true
+          ]
+        }
+      }
+    }
+  },
+  {
+    "identity": {
+      "connector": "jira",
+      "instance": "https://acme.atlassian.net",
+      "immutableId": "10003"
+    },
+    "kind": "subtask",
+    "title": "Preserve comment identifiers",
+    "body": "Use source comment IDs instead of list positions.",
+    "project": "SEARCH",
+    "relations": [
+      {
+        "kind": "Subtask of",
+        "target": {
+          "connector": "jira",
+          "instance": "https://acme.atlassian.net",
+          "immutableId": "10002"
+        }
+      }
+    ],
+    "vendorMetadata": {
+      "key": "SEARCH-3",
+      "fields": {
+        "parent": {
+          "id": "10002"
+        }
+      }
+    }
+  },
+  {
+    "identity": {
+      "connector": "jira",
+      "instance": "https://acme.atlassian.net",
+      "immutableId": "comment:20001"
+    },
+    "kind": "comment",
+    "title": "Comment on SEARCH-2",
+    "body": "The deployment log reports a timeout, but the issue is marked Done.",
+    "resource": "https://acme.atlassian.net/browse/SEARCH-2?focusedCommentId=20001",
+    "relations": [
+      {
+        "kind": "Comment on",
+        "target": {
+          "connector": "jira",
+          "instance": "https://acme.atlassian.net",
+          "immutableId": "10002"
+        }
+      }
+    ],
+    "vendorMetadata": {
+      "id": "20001",
+      "author": {
+        "accountId": "user-91"
+      },
+      "created": "2026-10-06T09:00:00Z",
+      "body": {
+        "type": "doc",
+        "version": 1,
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "The deployment log reports a timeout, but the issue is marked Done."
+              }
+            ]
+          }
+        ]
+      },
+      "snapshot": {
+        "sourceVersion": "synthetic-comment-revision-1",
+        "originalText": "The deployment log reports a timeout, but the issue is marked Done.",
+        "contentHash": {
+          "algorithm": "sha256",
+          "value": "3fd8411c4846bad3fd7c9c512d15068b0fed573b5ee0d77c52eeb9dd9f073398"
+        }
+      }
+    }
+  },
+  {
+    "identity": {
+      "connector": "linear",
+      "instance": "workspace-immutable-7",
+      "immutableId": "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+    },
+    "kind": "evidence",
+    "title": "Deployment event",
+    "body": "The observed deployment exited with timeout at 09:02 UTC.",
+    "project": "PLATFORM",
+    "resource": "https://linear.app/acme/issue/PLAT-7",
+    "vendorMetadata": {
+      "identifier": "PLAT-7",
+      "teamId": "platform-7",
+      "event": {
+        "status": "timeout",
+        "observedAt": "2026-10-06T09:02:00Z"
+      }
+    }
+  },
+  {
+    "identity": {
+      "connector": "contextory",
+      "instance": "example-bundle",
+      "immutableId": "conflict-1"
+    },
+    "kind": "conflict",
+    "title": "Deployment completion is disputed",
+    "body": "No outcome has been selected. The source statements disagree.",
+    "conflict": {
+      "state": "unresolved",
+      "alternatives": [
+        {
+          "label": "Ticket claim",
+          "value": "complete",
+          "evidence": [
+            {
+              "connector": "jira",
+              "instance": "https://acme.atlassian.net",
+              "immutableId": "10002"
+            }
+          ]
+        },
+        {
+          "label": "Deployment observation",
+          "value": "timed out",
+          "evidence": [
+            {
+              "connector": "linear",
+              "instance": "workspace-immutable-7",
+              "immutableId": "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+            }
+          ]
+        }
+      ]
+    },
+    "vendorMetadata": {
+      "conflictId": "conflict-1"
+    }
+  },
+  {
+    "identity": {
+      "connector": "contextory",
+      "instance": "example-bundle",
+      "immutableId": "decision-1"
+    },
+    "kind": "decision",
+    "title": "Request a fresh deployment check",
+    "body": "A human requested a new check. This does not resolve the existing factual conflict.",
+    "decision": {
+      "actor": "human:reviewer-12",
+      "at": "2026-10-07T10:00:00Z",
+      "outcome": "Request a fresh deployment check",
+      "rationale": "Both conflicting observations remain relevant until a new check is available.",
+      "evidence": [
+        {
+          "connector": "contextory",
+          "instance": "example-bundle",
+          "immutableId": "conflict-1"
+        }
+      ]
+    },
+    "vendorMetadata": {
+      "decisionId": "decision-1",
+      "evidenceSnapshots": [
+        {
+          "identity": {
+            "connector": "jira",
+            "instance": "https://acme.atlassian.net",
+            "immutableId": "comment:20001"
+          },
+          "sourceVersion": "synthetic-comment-revision-1",
+          "originalText": "The deployment log reports a timeout, but the issue is marked Done.",
+          "contentHash": {
+            "algorithm": "sha256",
+            "value": "3fd8411c4846bad3fd7c9c512d15068b0fed573b5ee0d77c52eeb9dd9f073398"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "identity": {
+      "connector": "contextory",
+      "instance": "example-bundle",
+      "immutableId": "inference-1"
+    },
+    "kind": "inference",
+    "title": "Possible stale ticket status",
+    "body": "The ticket status may be stale. This is a hypothesis, not a verified fact.",
+    "inference": {
+      "actor": "contextory-inference/example-v1",
+      "method": "Compare the ticket claim with the deployment observation",
+      "inputs": [
+        {
+          "connector": "jira",
+          "instance": "https://acme.atlassian.net",
+          "immutableId": "10002"
+        },
+        {
+          "connector": "linear",
+          "instance": "workspace-immutable-7",
+          "immutableId": "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+        }
+      ]
+    },
+    "vendorMetadata": {
+      "inferenceId": "inference-1"
+    }
+  }
+]

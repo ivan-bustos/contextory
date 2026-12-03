@@ -1,0 +1,30 @@
+import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+
+const npm = process.env.npm_execpath;
+const [checkout, destination, ...extra] = process.argv.slice(2);
+if (!npm || !checkout || extra.length) throw new Error('Usage: npm run bundle:connector -- <local connector checkout> [output directory]');
+const root = fileURLToPath(new URL('../', import.meta.url));
+const connector = realpathSync(checkout);
+const manifest = JSON.parse(readFileSync(join(connector, 'package.json'), 'utf8'));
+if (!['contextory-jira', 'contextory-github'].includes(manifest.name)) throw new Error('Use a reviewed checkout of contextory-jira or contextory-github.');
+const output = resolve(destination ?? 'connector-bundles', manifest.name);
+mkdirSync(output, { recursive: true });
+const checked = (cwd, args, capture = false) => {
+  const result = spawnSync(process.execPath, [npm, ...args], { cwd, encoding: 'utf8', stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit' });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`npm ${args[0]} failed`);
+  return result.stdout;
+};
+const pack = cwd => join(output, JSON.parse(checked(cwd, ['pack', '--ignore-scripts', '--json', '--pack-destination', output], true))[0].filename);
+checked(root, ['ci', '--ignore-scripts', '--no-audit', '--no-fund']);
+checked(root, ['run', 'build']);
+const core = pack(root);
+checked(connector, ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-save', '--no-package-lock', core]);
+checked(connector, ['test']);
+const plugin = pack(connector);
+console.log('\nFrom the directory containing contextory.config.json, install these two tarballs together:');
+console.log(`npm install --save-exact --ignore-scripts "${core}" "${plugin}"`);
+console.log('Then run: npm exec --offline -- contextory validate-config');
