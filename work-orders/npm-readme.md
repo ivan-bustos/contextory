@@ -3,7 +3,7 @@
 ## Scope
 
 Describe the standalone core and its requirement for one compatible connector.
-Show a direct npm beta installation without naming any connector in the README.
+Show a direct npm installation using the default `latest` tag without naming any connector in the README.
 Keep connector-specific instructions out of the core quickstart.
 
 ```mermaid

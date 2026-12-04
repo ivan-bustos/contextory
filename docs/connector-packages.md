@@ -4,7 +4,7 @@ Start with the [Contextory quickstart](../README.md#quickstart). The core uses
 Node.js 24 or newer and is available on npm:
 
 ```sh
-npm install --save-exact contextory@beta
+npm install --save-exact contextory
 ```
 
 ## Compatibility and upgrades
@@ -12,7 +12,7 @@ npm install --save-exact contextory@beta
 Install exactly one compatible connector per workspace. Follow the connector's
 own instructions and check its declared Contextory peer dependency before
 upgrading. If it requires a specific core version, install that exact version
-instead of relying on the moving `beta` tag. Use separate workspace folders
+instead of relying on the moving `latest` tag. Use separate workspace folders
 for different sources. A connector runs inside Contextory's local process;
 only install connectors you trust.
 

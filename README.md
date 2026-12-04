@@ -12,8 +12,10 @@ integration. Every import workspace needs exactly one compatible connector.
    folder, run `npm init -y` first if there is no `package.json`.
 
    ```sh
-   npm install --save-exact contextory@beta
+   npm install --save-exact contextory
    ```
+
+   This installs the release tagged `latest` and saves its exact version.
 
 2. **Install and configure one connector.** Follow that connector's own
    documentation for its installation command, supported Contextory version,
