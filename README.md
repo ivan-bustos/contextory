@@ -1,77 +1,50 @@
 # Contextory
 
-Download GitHub issues to local JSON, then optionally turn that JSON into Open
-Knowledge Format (OKF) files. Contextory handles the local workspace and
-checkpoints. The GitHub connector makes the read-only requests to GitHub.
+Contextory downloads source material to local JSON, tracks progress, and can
+convert downloaded material to Open Knowledge Format (OKF).
 
-## GitHub beta: start here
+**Contextory cannot import anything on its own.** It has no built-in source
+integration. Every import workspace needs exactly one compatible connector.
 
-You need Node.js 24 or newer, both matching beta tarballs, and a GitHub
-fine-grained personal access token for the repository you want to import.
-Give the token **Issues: Read**; GitHub includes read access to repository
-metadata. Use a new workspace and install exactly one connector per workspace.
+## Quickstart
 
-**1. Install both files.** Run this in a workspace containing both tarballs.
+1. **Install Contextory from npm.** Use Node.js 24 or newer. From a new project
+   folder, run `npm init -y` first if there is no `package.json`.
 
-```sh
-npm install --save-exact --ignore-scripts ./contextory-1.0.0-beta.1.tgz ./contextory-github-1.0.0-beta.1.tgz
-```
+   ```sh
+   npm install --save-exact contextory@beta
+   ```
 
-Install these private beta packages from the paired tarballs, not by name.
-Installing may need registry access for public dependencies. Maintainers can also
-[build both files from source](docs/connector-packages.md#build-a-pair-of-tarballs).
+2. **Install and configure one connector.** Follow that connector's own
+   documentation for its installation command, supported Contextory version,
+   and credentials. Create `contextory.config.json` in the project folder
+   using the connector's configuration example. Use `knowledge` as the
+   `downloadDirectory` for a new workspace. Keep credentials out of the
+   config file and version control.
 
-**2. Create `contextory.config.json`.** Replace `owner/repository` with your
-repository. Keep the same `instance` and download path when resuming.
+3. **Validate and start the import.**
 
-```json
-{
-  "schemaVersion": 2,
-  "provider": {
-    "name": "github",
-    "instance": "my-stories",
-    "scope": { "kind": "repository", "value": "owner/repository" }
-  },
-  "downloadDirectory": "knowledge"
-}
-```
+   ```sh
+   npm exec --offline -- contextory validate-config
+   npm exec --offline -- contextory start
+   ```
 
-Set `CONTEXTORY_GITHUB_TOKEN` in the environment of your terminal, ideally via a
-password manager. In Bash, you can enter it without echoing it or recording it in
-shell history:
+   Validation checks local setup without contacting the source. The
+   `--offline` flag applies only to npm; the import can still contact the source.
+   To recover an interrupted run, use
+   `npm exec --offline -- contextory resume --verbose`. Keep the configuration,
+   download folder, and `.contextory/` state together. Do not commit private
+   downloads or workspace state.
 
-```bash
-read -rsp 'GitHub token: ' CONTEXTORY_GITHUB_TOKEN; printf '\n'
-export CONTEXTORY_GITHUB_TOKEN
-```
+4. **Optional: convert downloads to OKF.** The
+   [offline converter and Claude Code skill](docs/conversion-skill.md) work
+   with downloaded JSON and do not need a connector or source credentials.
+   With `downloadDirectory` set to `knowledge`, open
+   `knowledge/okf/generated/index.md` after conversion.
 
-Do not put the token in the JSON, command arguments, or Git. Contextory does not
-load `.env` files.
+## Reference
 
-**3. Import issues.**
-
-```sh
-npm exec --offline -- contextory validate-config
-npm exec --offline -- contextory start
-```
-
-Validation only checks the local setup. `start` contacts GitHub and saves
-normalized JSON under `knowledge/`. The npm `--offline` flag just ensures npm
-uses the installed CLI. For interrupted imports, run
-`npm exec --offline -- contextory resume --verbose`. Run `start` again to check
-for changes; unchanged files are not rewritten. Keep both `knowledge/` and
-`.contextory/` out of Git if the data is private, and keep them together with the
-configuration to resume.
-
-**4. (Optional) Convert to OKF.** Use the
-[offline converter or Claude Code skill](docs/conversion-skill.md). With the
-configuration above, start reading at `knowledge/okf/generated/index.md`.
-
-## More information
-
-- [What gets imported, configured, and redacted](docs/download-reference.md).
-  Redaction is pattern-based, not anonymization; review output before sharing it.
-- [Package compatibility, upgrading and source builds](docs/connector-packages.md).
-  The existing Jira connector is maintained separately and is not paired with
-  this GitHub beta. Keep your existing Jira workspace and version pair intact.
-- [JSON schemas](docs/json-schemas.md) · [Contributing and tests](docs/development.md).
+- [Connector compatibility and upgrades](docs/connector-packages.md)
+- [Import settings and redaction](docs/download-reference.md). Redaction is
+  pattern-based, not anonymization. Review the output before sharing it.
+- [JSON schemas](docs/json-schemas.md) and [development checks](docs/development.md)
