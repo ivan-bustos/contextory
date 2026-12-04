@@ -1,42 +1,41 @@
 # Install or upgrade Contextory packages
 
-Start with the [GitHub beta quickstart](../README.md#github-beta-start-here).
-This first beta pairs `contextory@1.0.0-beta.1` exactly with
-`contextory-github@1.0.0-beta.1`. Use Node.js 24 or newer; install both private
-tarballs in one npm command. The local install may fetch public dependencies.
-The beta does not require building the repositories to import issues.
+Start with the [Contextory quickstart](../README.md#quickstart). The core uses
+Node.js 24 or newer and is available on npm:
+
+```sh
+npm install --save-exact contextory
+```
 
 ## Compatibility and upgrades
 
-| Workspace | Core | Connector |
-| --- | --- | --- |
-| GitHub beta | `contextory@1.0.0-beta.1` | `contextory-github@1.0.0-beta.1` |
-| Existing Jira installation | `contextory@0.0.0` | [`contextory-jira@0.1.0`](https://github.com/ivan-bustos/contextory-jira) |
+Install exactly one compatible connector per workspace. Follow the connector's
+own instructions and check its declared Contextory peer dependency before
+upgrading. If it requires a specific core version, install that exact version
+instead of relying on the moving `latest` tag. Use separate workspace folders
+for different sources. A connector runs inside Contextory's local process;
+only install connectors you trust.
 
-Install one connector per workspace. The existing Jira package requires the
-older core; do not upgrade it with the GitHub beta. Keep separate workspace
-folders when using different sources.
+## Upgrade an existing workspace
 
-Before moving an existing GitHub workspace to the beta, stop downloads and
-conversion, and back up its configuration, download folder, and private
-`.contextory/` together. Keep the same repository, instance and download path.
-Install both matching beta tarballs using the quickstart command. Run
-`validate-config`, then `resume` for interrupted work or `start` for a fresh
-scan. Existing files are not automatically redacted again; see
+Stop downloads and conversion. Back up the configuration, download folder,
+and private `.contextory/` state together. Keep the same source, instance, and
+download path when resuming. Install a compatible core and connector pair,
+then run `validate-config`. Use `resume` for interrupted work or `start` for
+a fresh scan. Existing files are not automatically redacted again; see
 [redaction and retained copies](download-reference.md#what-gets-redacted).
 
 ## Build a pair of tarballs
 
-For maintainers, check out the reviewed beta commits of
-[Contextory](https://github.com/ivan-bustos/contextory) and
-[Contextory GitHub](https://github.com/ivan-bustos/contextory-github) into sibling
-directories. From the core checkout:
+This is a maintainer workflow, not required to install the core from npm.
+Check out the reviewed core and connector commits into sibling directories.
+From the core checkout:
 
 ```sh
-npm run bundle:connector -- ../contextory-github
+npm run bundle:connector -- ../connector-checkout
 ```
 
-The command installs build dependencies, builds and packs core, tests and
-packs the connector against it, and prints the exact install command. It does
-not publish anything. Only install connectors you trust: a connector runs in
-the same local process as Contextory.
+Replace `../connector-checkout` with the actual path. The bundler accepts
+supported connector checkouts, builds and packs the core, then tests and packs
+the connector against that core. It prints the local install command and does
+not publish anything.

@@ -1,11 +1,12 @@
 # Contextory download reference
 
-Start with the [GitHub beta quickstart](../README.md#github-beta-start-here).
+Start with the [Contextory quickstart](../README.md#quickstart).
 Run the CLI from the workspace containing `contextory.config.json`.
 
 ## GitHub settings and coverage
 
-Set `CONTEXTORY_GITHUB_TOKEN` as described in the quickstart. With a custom
+Set `CONTEXTORY_GITHUB_TOKEN` in your shell using a fine-grained token scoped to
+one repository with **Issues: Read**. Do not put the token in the config file. With a custom
 `provider.credentialReference: "env:NAME"`, set `NAME_TOKEN`; it does not fall back to the
 default. See GitHub's [repository issues API](https://docs.github.com/en/rest/issues/issues#list-repository-issues).
 
